@@ -55,6 +55,15 @@ function link(id, text, action) {
     .hover((s) => s.underline()).on_click(action).child(text);
 }
 
+// A quiet button with an agent's logo: it shows the agent's pane.
+function agentLink(id, agent, tooltip, action) {
+  const t = theme();
+  return div().id(id).size(22).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer()
+    .opacity(0.5).hover((s) => s.opacity(1).bg(t.hover))
+    .on_click(action).tooltip(tooltip)
+    .child(logo(agent, 13));
+}
+
 /** The run panel: the agents, the progress and the task list of one run. */
 export class RunPanel {
   init(cx) {
@@ -184,11 +193,16 @@ export class RunPanel {
     });
     const reviewerLive = Boolean(task.reviewer) && isLive(task.reviewer);
 
-    return h_flex().gap(14).flex_wrap()
+    const authorLive = task.state === "active" || task.state === "needs";
+    const slot = slotOf(run, task);
+
+    return h_flex().gap(14).items_center()
       .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)))
-      .when(task.state === "active" || task.state === "needs", (el) => el.child(link(`au-${task.n}`, "Author", () => this.showAgent(slotOf(run, task).author, slotOf(run, task).tab)).tooltip("Show the author pane")))
-      .when(reviewerLive, (el) => el.child(link(`rv-${task.n}`, "Reviewer", () => this.showAgent(task.reviewer, run.tab)).tooltip("Show the reviewer pane")))
-      .when(shown > 0, (el) => el.child(link(`rf-${task.n}`, shown > 1 ? `${shown} reviews` : "Review", openReview)));
+      .when(shown > 0, (el) => el.child(link(`rf-${task.n}`, shown > 1 ? `${shown} reviews` : "Review", openReview)))
+      .child(div().flex_1())
+      .child(h_flex().gap(2).items_center()
+        .when(authorLive, (el) => el.child(agentLink(`au-${task.n}`, run.authorAgent, "Show the author", () => this.showAgent(slot.author, slot.tab))))
+        .when(reviewerLive, (el) => el.child(agentLink(`rv-${task.n}`, run.reviewer.agent, "Show the reviewer", () => this.showAgent(task.reviewer, run.tab)))));
   }
 
   history(task, count = HISTORY) {

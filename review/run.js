@@ -1,0 +1,882 @@
+import { shared, setShared, exec, readTextFile, notify, run as herdrRun, panes } from "herdr";
+import { DIR, template, reviewerArgv } from "./jobs.js";
+import { isLive, statusOf, turnAfterSend, turnOf } from "./state.js";
+import { sendText, splitPane, openTab } from "./start.js";
+
+/** The review settings of each task effort. `block`: the finding severities that keep a task from approval. */
+export const PRESETS = {
+  quick: { label: "Quick", rounds: 1, effort: "medium", block: ["bug"] },
+  standard: { label: "Standard", rounds: 3, effort: "high", block: ["bug", "complexity"] },
+  deep: { label: "Deep", rounds: 5, effort: "xhigh", block: ["bug", "complexity", "reuse", "comment"] },
+};
+
+/** The orchestrator: one stateless `claude -p` call per decision, so a long run cannot fill its context. */
+export const ORCHESTRATOR = { label: "Opus 5.6", model: "claude-opus-5-6", effort: "high" };
+
+// A command that starts a new session in place: the pane, its flags and its permission mode stay.
+const NEW_SESSION = { "Claude Code": "/clear", Codex: "/new" };
+
+/** How many tasks of a new run are in work at once. A run from before slots has no field and does one at a time. */
+export const DEFAULT_PARALLEL = 3;
+
+const KEY = "review.runs";
+const READY_TIMEOUT_MS = 600000;
+const ORCHESTRATOR_TIMEOUT_MS = 600000;
+const STALL_GRACE_MS = 30000;
+
+/** Every run, also finished ones, until the person closes its panel. */
+export const runs = () => shared(KEY) ?? [];
+export const runById = (id) => runs().find((r) => r.id === id);
+export const addRun = (run) => setShared(KEY, [...runs(), run]);
+export const dropRun = (id) => setShared(KEY, runs().filter((r) => r.id !== id));
+
+/** Applies `patch` to a run. A function patch gets the current run, so two quick updates cannot undo each other. */
+export function updateRun(id, patch) {
+  const apply = (r) => ({ ...r, ...(typeof patch === "function" ? patch(r) : patch) });
+  setShared(KEY, runs().map((r) => (r.id === id ? apply(r) : r)));
+}
+
+export function updateTask(id, n, patch) {
+  updateRun(id, (r) => ({ tasks: r.tasks.map((t) => (t.n === n ? { ...t, ...patch } : t)) }));
+}
+
+/** The task that holds the run now: the active one, or the one that waits for the person. */
+export const currentTask = (run) => run.tasks.find((t) => t.state === "active" || t.state === "needs") ?? null;
+
+const isOpen = (task) => task.state === "active" || task.state === "needs";
+export const openTasks = (run) => run.tasks.filter(isOpen);
+export const parallelOf = (run) => run.parallel ?? 1;
+
+/** The author slots. Slot 1 is the author in the run's tab; the others are agents in worktrees. */
+export const slotsOf = (run) => run.slots ?? [{ k: 1, author: run.author, tab: run.tab, cwd: run.cwd, worktree: null }];
+export const slotOf = (run, task) => slotsOf(run).find((s) => s.k === (task.slot ?? 1)) ?? slotsOf(run)[0];
+export const authorOf = (run, task) => slotOf(run, task).author;
+
+export const fileOf = (run, task, name) => `${run.dir}/t${task.n}-${name}`;
+
+function log(run, task, kind, text) {
+  const entry = { kind, text, at: Date.now() };
+  updateRun(run.id, (r) => ({
+    tasks: r.tasks.map((t) => (t.n === task.n ? { ...t, history: [...(t.history ?? []), entry] } : t)),
+  }));
+}
+
+// --- The orchestrator ---------------------------------------------------------------------
+
+// `dirs`: folders outside `cwd` that it may read, such as the run's review files.
+async function orchestrate(name, vars, cwd, dirs = []) {
+  const prompt = await template(name, vars);
+  const args = [
+    "-p", prompt,
+    ...dirs.flatMap((d) => ["--add-dir", d]),
+    "--model", ORCHESTRATOR.model,
+    "--effort", ORCHESTRATOR.effort,
+    "--no-session-persistence",
+    "--output-format", "text",
+    "--disallowedTools", "Bash Edit Write NotebookEdit WebFetch WebSearch",
+  ];
+  const res = await exec("claude", args, { cwd, timeout: ORCHESTRATOR_TIMEOUT_MS });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || `The orchestrator failed (${name})`);
+
+  // The model can wrap the JSON in a code fence or a sentence.
+  const json = res.stdout.match(/\{[\s\S]*\}/)?.[0];
+  if (!json) throw new Error(`The orchestrator gave no JSON (${name})`);
+  return JSON.parse(json);
+}
+
+// --- Drafts: a New run dialog's work, kept while the dialog is closed ------------------------
+
+const DRAFTS = "review.drafts";
+
+/** One draft per tab: the plan, the split state ("requested", "splitting", "ready", "error") and the tasks. */
+export const drafts = () => shared(DRAFTS) ?? {};
+export const draftOf = (tab) => drafts()[tab] ?? null;
+
+export function saveDraft(tab, patch) {
+  const all = drafts();
+  setShared(DRAFTS, { ...all, [tab]: { ...(all[tab] ?? {}), ...patch } });
+}
+
+export function dropDraft(tab) {
+  const { [tab]: _dropped, ...rest } = drafts();
+  setShared(DRAFTS, rest);
+}
+
+/** Runs a requested split. The Button calls it, so the split goes on when the dialog closes. */
+export async function runSplit(tab) {
+  const draft = draftOf(tab);
+  saveDraft(tab, { status: "splitting", started: Date.now(), error: null });
+
+  try {
+    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine);
+    if (!draftOf(tab)) return;
+    if (tasks.length === 0) throw new Error("The orchestrator found no tasks in the plan.");
+    saveDraft(tab, { status: "ready", tasks, finished: Date.now() });
+    notify({
+      title: "The plan is split",
+      body: `${tasks.length} tasks from ${draft.plan}. Click to check the efforts and start the drove.`,
+      level: "success",
+      action: { name: "review.run" },
+    });
+  } catch (e) {
+    if (draftOf(tab)) saveDraft(tab, { status: "error", error: String(e?.message ?? e) });
+  }
+}
+
+/** Splits a plan into tasks with a suggested effort each. */
+export async function splitPlan(planPath, cwd, machine) {
+  const plan = await readTextFile(planPath.startsWith("/") ? planPath : `${cwd}/${planPath}`, { on: machine });
+  if (!plan) throw new Error(`No plan at ${planPath}`);
+
+  const out = await orchestrate("run-plan", { plan }, cwd);
+  return (out.tasks ?? []).map((t, i) => ({
+    n: i + 1,
+    title: String(t.title),
+    body: String(t.body ?? ""),
+    effort: PRESETS[t.effort] ? t.effort : "standard",
+    after: Number.isInteger(t.after) && t.after >= 1 && t.after <= i ? t.after : null,
+  }));
+}
+
+// --- Messages to the agents ---------------------------------------------------------------
+
+/** Queues `text` for an agent. The tick sends it when the agent is idle, then waits for `file`. */
+function queue(run, task, terminal, text, file, patch = {}, extra = {}) {
+  updateTask(run.id, task.n, { ...patch, outbox: { terminal, text, file, ...extra }, wait: null });
+}
+
+async function deliver(run, task) {
+  const { terminal, text, file, reset } = task.outbox;
+
+  // The reset leaves the outbox first, so a failed prompt send does not clear the session again.
+  if (reset) {
+    await newSession(terminal, reset);
+    updateTask(run.id, task.n, { outbox: { terminal, text, file } });
+  }
+
+  const turn = turnAfterSend(terminal);
+  await sendText(terminal, text, file);
+  updateTask(run.id, task.n, { outbox: null, wait: { terminal, file, turn, since: Date.now() } });
+}
+
+async function newSession(terminal, command) {
+  const res = await exec("hc", ["send", terminal, command], { timeout: 60000 })
+    .catch((e) => ({ code: -1, stderr: String(e?.message ?? e) }));
+  if (res.code !== 0) throw new Error(`The author did not start a new session: ${res.stderr.trim() || "hc send failed"}`);
+
+  // The new session takes a prompt only after its screen settles.
+  await exec("sleep", ["3"]);
+}
+
+function reviewerArgvFor(run, task) {
+  const r = run.reviewer;
+  const efforts = r.efforts ?? [];
+  const wanted = PRESETS[task.effort].effort;
+  const effort = efforts.includes(wanted) ? wanted : (efforts.includes("high") ? "high" : efforts.at(-1));
+  return reviewerArgv(r.agent, r.model, effort);
+}
+
+const prVars = (task) => ({ pr: String(task.pr), branch: task.branch });
+
+// A task with no `after` field comes from a run before dependencies: it stacks on the last approved task.
+function baseOf(run, task) {
+  if (task.after === undefined) {
+    const previous = [...run.tasks].reverse().find((t) => t.n < task.n && t.state === "approved" && t.branch);
+    return run.stack && previous ? previous.branch : run.base;
+  }
+
+  const dep = task.after ? run.tasks.find((t) => t.n === task.after) : null;
+  if (!dep) return run.base;
+  if (dep.state === "approved" && dep.branch) return dep.branch;
+  return dep.base ?? run.base;
+}
+
+// With merge on, every dependency is merged before a task starts, so each task starts from the remote base branch.
+async function startTask(run, task, slot = slotOf(run, task)) {
+  const base = run.merge ? run.base : baseOf(run, task);
+  const remotes = await exec("git", ["remote"], { cwd: run.cwd, on: run.machine }).catch(() => null);
+  const remote = remotes?.stdout.trim().split("\n")[0];
+  const from = run.merge && remote ? `${remote}/${base}` : base;
+
+  const text = await template("run-write", {
+    n: String(task.n), total: String(run.tasks.length), title: task.title, body: task.body,
+    base, from, file: fileOf(run, task, "write.json"),
+  });
+
+  // An author that did a task before gets a new session. Slot 1's first task keeps the session, which can hold the plan.
+  const used = run.tasks.some((t) => t.n !== task.n && t.started && (t.slot ?? 1) === slot.k);
+  const reset = used ? NEW_SESSION[run.authorAgent.label] ?? null : null;
+
+  updateTask(run.id, task.n, { state: "active", step: "write", round: 0, base, slot: slot.k, started: Date.now() });
+  queue(run, { ...task, state: "active" }, slot.author, text, fileOf(run, task, "write.json"), {}, { reset });
+}
+
+async function startReview(run, task, round) {
+  const file = fileOf(run, task, `r${round}.md`);
+  const json = fileOf(run, task, `r${round}.json`);
+
+  if (round === 1) {
+    const text = await template("run-review", {
+      ...prVars(task), title: task.title, file, json, block: PRESETS[task.effort].block.join(", "),
+    });
+    const reviewer = await openTaskReviewer(run, task);
+    updateTask(run.id, task.n, { step: "review", round, reviewer });
+    queue(run, task, reviewer, text, json);
+    return;
+  }
+
+  const text = await template("run-rereview", {
+    ...prVars(task), file, json,
+    previous: fileOf(run, task, `r${round - 1}.json`),
+    reply: fileOf(run, task, `r${round - 1}-reply.json`),
+  });
+  updateTask(run.id, task.n, { step: "review", round });
+  queue(run, task, task.reviewer, text, json);
+}
+
+// Each task gets a new reviewer, so it starts with no opinion; the slot's previous one closes.
+// The split takes the author's folder, so the reviewer sees the task's worktree.
+async function openTaskReviewer(run, task) {
+  const k = task.slot ?? 1;
+  const previous = run.tasks.find((t) => t.n !== task.n && (t.slot ?? 1) === k && !isOpen(t) && t.reviewer && isLive(t.reviewer));
+  const oldPane = previous && panes().find((p) => p.terminal === previous.reviewer);
+  if (oldPane) herdrRun("pane.close", { pane: oldPane.pane });
+
+  const author = panes().find((p) => p.terminal === authorOf(run, task));
+  if (!author) throw new Error("The author pane is gone");
+  return splitPane(author, "right", `Review · task ${task.n}`, reviewerArgvFor(run, task));
+}
+
+async function startFix(run, task, ids, note = "", who = "The person") {
+  const reply = fileOf(run, task, `r${task.round}-reply.json`);
+  const text = await template("run-fix", {
+    ...prVars(task), n: String(task.n), review: fileOf(run, task, `r${task.round}.md`),
+    ids: ids.join(", "), note: note ? `${who} decided: ${note}` : "", reply,
+  });
+  updateTask(run.id, task.n, { step: "fix" });
+  queue(run, task, authorOf(run, task), text, reply);
+}
+
+// With merge on, an approval first runs the full test set; the merge follows when it passes.
+async function approve(run, task, how) {
+  if (run.merge && !task.verified) {
+    updateTask(run.id, task.n, { state: "active", step: "verify-wait", needs: null, wait: null, outbox: null, approval: how });
+    log(run, task, "approved", how);
+    return;
+  }
+
+  const ready = await exec("gh", ["pr", "ready", String(task.pr)], { cwd: run.cwd, on: run.machine }).catch((e) => ({ code: -1, stderr: String(e) }));
+  if (ready.code !== 0) notify({ title: `Drove: PR #${task.pr} is still a draft`, body: ready.stderr.trim(), level: "warning" });
+  updateTask(run.id, task.n, { state: "approved", step: null, wait: null, outbox: null, needs: null, finished: Date.now() });
+  if (!run.merge) log(run, task, "approved", how);
+}
+
+async function startVerify(run, task) {
+  updateTask(run.id, task.n, { step: "verify" });
+
+  // An old result file from a failed attempt must not count as this one.
+  const file = fileOf(run, task, "verify.json");
+  await exec("rm", ["-f", file], { on: run.machine });
+  const conflict = task.syncs ? `GitHub reports a merge conflict with \`${run.base}\`, so this step is required.` : "";
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), base: run.base, conflict, file });
+  queue(run, task, authorOf(run, task), text, file);
+}
+
+function needYou(run, task, reason, summary, extra = {}) {
+  updateTask(run.id, task.n, { state: "needs", needs: { reason, summary, ...extra }, wait: null });
+  notify({
+    title: `Drove: task ${task.n} needs you`,
+    body: summary,
+    level: "warning",
+    action: { name: "review.showrun" },
+  });
+}
+
+// --- The decision after a review ----------------------------------------------------------
+
+async function readJson(path, machine) {
+  const text = await readTextFile(path, { on: machine }).catch(() => null);
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** A finding that the reviewer kept after the author rejected it. The models disagree, so a person decides. */
+function disputed(review, reply) {
+  const rejected = new Set((reply?.findings ?? []).filter((f) => f.action === "rejected").map((f) => f.id));
+  return (review.findings ?? []).filter((f) => f.status === "kept" && rejected.has(f.id)).map((f) => f.id);
+}
+
+async function decide(run, task) {
+  const review = await readJson(fileOf(run, task, `r${task.round}.json`), run.machine);
+  if (!review) {
+    needYou(run, task, "stalled", "The review file is not valid JSON.");
+    return;
+  }
+
+  const reply = task.round > 1 ? await readJson(fileOf(run, task, `r${task.round - 1}-reply.json`), run.machine) : null;
+  const preset = PRESETS[task.effort];
+  const out = await orchestrate("run-decide", {
+    title: task.title, round: String(task.round), max: String(task.maxRounds),
+    block: preset.block.join(", "),
+    review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
+  }, run.cwd);
+
+  const blocking = out.blocking ?? [];
+  const dispute = [...new Set([...(out.disputed ?? []), ...disputed(review, reply)])];
+  const summary = String(out.summary ?? "");
+  updateTask(run.id, task.n, { decision: { ...out, blocking, disputed: dispute, round: task.round } });
+  log(run, task, "decision", summary);
+
+  if (dispute.length) {
+    await arbitrate(run, task, { review, reply, dispute, blocking, summary });
+    return;
+  }
+  if (out.verdict === "approve" || blocking.length === 0) {
+    await approve(run, task, summary || "No finding blocks the task.");
+    return;
+  }
+  // A new round for minor findings costs more than it finds: the author fixes them once, with no new review.
+  const severity = new Map((review.findings ?? []).map((f) => [f.id, f.severity]));
+  const onlyMinor = blocking.every((id) => MINOR.includes(severity.get(id)));
+  if (onlyMinor) {
+    updateTask(run.id, task.n, { lastFix: true });
+    await startFix(run, task, blocking);
+    return;
+  }
+
+  if (task.round >= task.maxRounds) {
+    await arbitrate(run, task, { review, reply, dispute: blocking, blocking, summary, limit: true });
+    return;
+  }
+  await startFix(run, task, blocking);
+}
+
+const MINOR = ["reuse", "comment", "nit"];
+
+// The orchestrator reads the branch and rules on each disputed finding. The person gets only the findings
+// that the code cannot settle. Two arbitrations per task at most, so the models cannot loop for ever.
+const MAX_ARBITRATIONS = 2;
+
+// `limit`: the round limit came with blocking findings, and no model rejected them.
+async function arbitrate(run, task, { review, reply, dispute, blocking, summary, limit = false }) {
+  const reason = limit ? "limit" : "dispute";
+  const toPerson = (ids, text) => needYou(run, task, reason, text || summary || "The models disagree on a finding.", { findings: ids });
+  if ((task.arbitrations ?? 0) >= MAX_ARBITRATIONS) {
+    return toPerson(dispute, limit ? "The round limit came, and the arbiter ruled twice already." : "The arbiter ruled twice already, and the models still disagree.");
+  }
+
+  const context = limit
+    ? `The review reached its round limit (${task.round} of ${task.maxRounds}), and these findings still block the task. For each one, decide if it is worth one more round.`
+    : "The author and the reviewer disagree on these findings.";
+
+  const out = await orchestrate("run-arbitrate", {
+    ...prVars(task), title: task.title, ids: dispute.join(", "), context,
+    reviewFile: fileOf(run, task, `r${task.round}.md`),
+    review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
+  }, slotOf(run, task).cwd, [run.dir]).catch(() => null);
+
+  const rulings = (out?.rulings ?? []).filter((r) => dispute.includes(r.id));
+  const ruled = (kind) => rulings.filter((r) => r.ruling === kind).map((r) => r.id);
+  const settled = new Set([...ruled("reviewer"), ...ruled("author")]);
+  const human = dispute.filter((id) => !settled.has(id));
+  const text = rulings.map((r) => `${r.id} → ${r.ruling}: ${r.reason}`).join(" ");
+  log(run, task, "arbiter", text || "The arbiter gave no ruling.");
+
+  const dropped = new Set(ruled("author"));
+  const fix = [...new Set([...blocking.filter((id) => !dropped.has(id)), ...ruled("reviewer")])].filter((id) => !human.includes(id));
+  updateTask(run.id, task.n, {
+    arbitrations: (task.arbitrations ?? 0) + 1,
+    decision: { ...task.decision, blocking: [...fix, ...human], disputed: human, rulings },
+  });
+
+  if (human.length) {
+    const reasons = rulings.filter((r) => human.includes(r.id)).map((r) => `${r.id}: ${r.reason}`).join(" ");
+    return toPerson(human, reasons || `The arbiter could not settle ${human.join(", ")}.`);
+  }
+  if (fix.length === 0) return approve(run, task, `The arbiter ruled for the author: ${ruled("author").join(", ")}.`);
+
+  // The fix needs one more review to check it.
+  const maxRounds = Math.max(task.maxRounds, task.round + 1);
+  updateTask(run.id, task.n, { maxRounds });
+  await startFix(run, { ...task, maxRounds }, fix, text, "The arbiter");
+}
+
+// --- The tick: one step of a run, from facts ----------------------------------------------
+
+async function fileExists(path, machine) {
+  return Boolean(await readTextFile(path, { on: machine }).catch(() => null));
+}
+
+/** The queued tasks that can start now, in plan order. One at a time keeps the plain plan order. */
+function readyTasks(run) {
+  const queued = run.tasks.filter((t) => t.state === "queued");
+  if (parallelOf(run) === 1) return queued.slice(0, 1);
+
+  const finished = (dep) => dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
+  return queued.filter((t) => {
+    const dep = t.after ? run.tasks.find((x) => x.n === t.after) : null;
+    return !dep || finished(dep);
+  });
+}
+
+/** Squash-merges an approved PR. A PR from before merge mode can target the previous task's branch, so it moves to the base first. */
+async function mergePr(run, task) {
+  const gh = (args) => exec("gh", args, { cwd: run.cwd, on: run.machine, timeout: 120000 })
+    .catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+  const pr = String(task.pr);
+  const failed = (res) => needYou(run, task, "merge", `PR #${pr} did not merge: ${res.stderr.trim() || "gh failed"}`);
+
+  const view = await gh(["pr", "view", pr, "--json", "baseRefName,state,mergeable"]);
+  let info = {};
+  try {
+    info = JSON.parse(view.stdout);
+  } catch {}
+
+  if (info.state !== "MERGED") {
+    if (info.baseRefName && info.baseRefName !== run.base) {
+      const edit = await gh(["pr", "edit", pr, "--base", run.base]);
+      if (edit.code !== 0) return failed(edit);
+    }
+
+    const merge = await gh(["pr", "merge", pr, "--squash"]);
+    if (merge.code !== 0) {
+      const conflict = info.mergeable === "CONFLICTING" || /not mergeable|cannot be cleanly created|conflict/i.test(merge.stderr);
+      return conflict ? syncBranch(run, task, merge) : failed(merge);
+    }
+  }
+
+  updateTask(run.id, task.n, { merged: Date.now() });
+  log(run, task, "merged", `PR #${pr} is squashed into ${run.base}`);
+}
+
+// The author merges the base into the branch, resolves the conflicts and runs the full set again; the merge follows.
+// Its slot can have a new task already; then, and after two tries, the person decides.
+const MAX_SYNCS = 2;
+
+function syncBranch(run, task, merge) {
+  const k = task.slot ?? 1;
+  const slotBusy = openTasks(run).some((t) => t.n !== task.n && (t.slot ?? 1) === k);
+  const syncs = (task.syncs ?? 0) + 1;
+  if (slotBusy || syncs > MAX_SYNCS || !isLive(authorOf(run, task))) {
+    needYou(run, task, "merge", `PR #${task.pr} did not merge: ${merge.stderr.trim() || "gh failed"}`);
+    return;
+  }
+
+  updateTask(run.id, task.n, { state: "active", step: "verify-wait", verified: false, syncs, needs: null, finished: null });
+  log(run, task, "conflict", `PR #${task.pr} has a merge conflict with ${run.base}. The author resolves it.`);
+}
+
+/** Starts the tasks that can start, up to the run's limit, and ends a run with no work left. The caller runs one at a time. */
+export async function schedule(run) {
+  if (run?.status !== "running") return;
+
+  // Only the scheduler merges, so one PR never gets two merges at once.
+  if (run.merge) {
+    for (const task of run.tasks.filter((t) => t.state === "approved" && !t.merged && !t.mergeLeft)) {
+      await mergePr(runById(run.id), task);
+    }
+    run = runById(run.id);
+  }
+
+  const queued = run.tasks.some((t) => t.state === "queued");
+  if (!queued && openTasks(run).length === 0) {
+    updateRun(run.id, { status: "done", finished: Date.now() });
+    await closeSlots(run);
+    return;
+  }
+
+  for (const task of readyTasks(run)) {
+    const fresh = runById(run.id);
+    if (fresh?.status !== "running" || openTasks(fresh).length >= parallelOf(fresh)) return;
+
+    const slot = await freeSlot(fresh);
+    if (!slot) return;
+    await startTask(runById(run.id), task, slot);
+  }
+}
+
+/** A step failed: the task waits for the person, and the other tasks go on. */
+export function failTask(run, n, error) {
+  const task = run.tasks.find((t) => t.n === n);
+  if (task) needYou(run, task, "stalled", `A step failed: ${error}`);
+}
+
+/** Moves one active task a step on. The caller runs one tick per task at a time. */
+export async function tickTask(run, n) {
+  if (run?.status !== "running") return;
+
+  const task = run.tasks.find((t) => t.n === n);
+  if (task?.state !== "active") return;
+
+  if (!isLive(authorOf(run, task))) {
+    needYou(run, task, "closed", "The author agent closed.");
+    return;
+  }
+
+  // Tasks run the full set at the same time: the template gives each one its own folder on a test machine.
+  if (task.step === "verify-wait") {
+    await startVerify(run, task);
+    return;
+  }
+
+  // "done" is an agent that finished a turn nobody looked at yet: it takes text as well as "idle".
+  if (task.outbox) {
+    const status = statusOf(task.outbox.terminal);
+    if (status === "idle" || status === "done") await deliver(run, task);
+    else if (status !== "working") await askTrust(run, task);
+    return;
+  }
+
+  if (task.step === "decide") {
+    await decide(run, task);
+    return;
+  }
+
+  const wait = task.wait;
+  if (!wait) return;
+
+  if (await fileExists(wait.file, run.machine)) {
+    await advance(run, task);
+    return;
+  }
+
+  // The agent finished its turn and wrote no file.
+  const stopped = statusOf(wait.terminal) !== "working" && turnOf(wait.terminal) > wait.turn;
+  const late = Date.now() - wait.since > STALL_GRACE_MS;
+  if (!isLive(wait.terminal)) needYou(run, task, "closed", "An agent of this task closed.");
+  else if (stopped && late && !(await backgroundWork(wait.terminal))) needYou(run, task, "stalled", `The agent stopped and did not write ${wait.file}.`);
+}
+
+// An agent can end its turn while a background shell runs, such as a long test, and go on when it ends.
+// Claude shows "· 1 shell" in its footer then.
+async function backgroundWork(terminal) {
+  const screen = (await exec("hc", ["read", terminal, "--lines", "8"]).catch(() => null))?.stdout ?? "";
+  return /\b\d+ (shells?|background tasks?)\b/.test(screen);
+}
+
+async function advance(run, task) {
+  if (task.step === "write") {
+    const out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    if (!out?.pr) {
+      needYou(run, task, "stalled", "The author wrote no PR number.");
+      return;
+    }
+    updateTask(run.id, task.n, { pr: out.pr, branch: out.branch, wait: null });
+    log(run, task, "write", `Draft PR #${out.pr}`);
+    await startReview(run, { ...task, pr: out.pr, branch: out.branch }, 1);
+    return;
+  }
+
+  if (task.step === "review") {
+    const review = await readJson(fileOf(run, task, `r${task.round}.json`), run.machine);
+    const open = (review?.findings ?? []).filter((f) => f.status !== "fixed" && f.status !== "accepted").length;
+    log(run, task, "review", `Round ${task.round}: ${open} open findings`);
+    updateTask(run.id, task.n, { step: "decide", wait: null });
+    return;
+  }
+
+  if (task.step === "verify") {
+    const out = await readJson(fileOf(run, task, "verify.json"), run.machine);
+    const summary = String(out?.summary ?? "The author wrote no summary.");
+    log(run, task, "tests", summary);
+
+    if (out?.passed) {
+      updateTask(run.id, task.n, { verified: true, wait: null });
+      await approve(runById(run.id), { ...task, verified: true }, task.approval ?? summary);
+    } else {
+      needYou(run, task, "tests", `The full test set failed: ${summary}`);
+    }
+    return;
+  }
+
+  if (task.step === "fix") {
+    const reply = await readJson(fileOf(run, task, `r${task.round}-reply.json`), run.machine);
+    const fixed = (reply?.findings ?? []).filter((f) => f.action === "fixed").length;
+    const rejected = (reply?.findings ?? []).filter((f) => f.action === "rejected").length;
+    log(run, task, "fix", `${fixed} fixed, ${rejected} rejected`);
+    if (task.lastFix) {
+      await approve(run, task, `The author answered the minor findings (${fixed} fixed, ${rejected} rejected), with no new review.`);
+      return;
+    }
+    await startReview(run, task, task.round + 1);
+  }
+}
+
+// --- The person's decisions ---------------------------------------------------------------
+
+/** Applies the person's answer to a task that needs them. */
+export async function resolve(run, task, action, note = "") {
+  const findings = task.needs?.findings ?? [];
+  const resume = { state: "active", needs: null };
+
+  if (action === "skip") {
+    updateTask(run.id, task.n, { state: "skipped", step: null, needs: null, outbox: null, wait: null });
+    log(run, task, "you", "Skipped");
+    return;
+  }
+
+  // A failed merge: the task is approved again, and the scheduler merges it on its next pass.
+  if (action === "merge") {
+    updateTask(run.id, task.n, { state: "approved", needs: null });
+    log(run, task, "you", "Merge again");
+    return;
+  }
+  if (action === "merged") {
+    updateTask(run.id, task.n, { state: "approved", needs: null, merged: Date.now() });
+    log(run, task, "you", "You merged the PR");
+    return;
+  }
+  if (action === "leave") {
+    updateTask(run.id, task.n, { state: "approved", needs: null, mergeLeft: true });
+    log(run, task, "you", "The PR stays open");
+    return;
+  }
+
+  if (action === "force") {
+    updateTask(run.id, task.n, { state: "active", needs: null, verified: true });
+    log(run, task, "you", "Merge without a passed test set");
+    await approve(runById(run.id), { ...task, verified: true }, task.approval ?? "You approved the merge.");
+    return;
+  }
+
+  if (action === "retry") {
+    if (task.slot > 1) await ensureSlot(run, task.slot);
+    updateTask(run.id, task.n, resume);
+    const fresh = runById(run.id).tasks.find((t) => t.n === task.n);
+    if (fresh.step === "verify") updateTask(run.id, task.n, { step: "verify-wait" });
+    else if (fresh.step === "write") await startTask(runById(run.id), fresh);
+    else if (fresh.step === "review") await startReview(runById(run.id), fresh, fresh.round);
+    else if (fresh.step === "fix") await startFix(runById(run.id), fresh, fresh.decision?.blocking ?? []);
+    else updateTask(run.id, task.n, { step: "decide" });
+    return;
+  }
+
+  // The fix needs one more review to check it.
+  const extra = { ...resume, maxRounds: Math.max(task.maxRounds, task.round + 1) };
+
+  if (action === "reviewer") {
+    updateTask(run.id, task.n, extra);
+    log(run, task, "you", `The reviewer is right: ${findings.join(", ")}`);
+    await startFix(run, { ...task, ...extra }, findings, note || "the reviewer is right, fix these findings");
+    return;
+  }
+
+  if (action === "author") {
+    const others = (task.decision?.blocking ?? []).filter((id) => !findings.includes(id));
+    log(run, task, "you", `The author is right: ${findings.join(", ")}`);
+    if (others.length === 0) {
+      updateTask(run.id, task.n, resume);
+      await approve(runById(run.id), task, "You decided for the author.");
+      return;
+    }
+    updateTask(run.id, task.n, extra);
+    await startFix(run, { ...task, ...extra }, others, note || `drop ${findings.join(", ")}: the author is right`);
+    return;
+  }
+
+  if (action === "more") {
+    updateTask(run.id, task.n, extra);
+    log(run, task, "you", "One more round");
+    await startFix(run, { ...task, ...extra }, task.decision?.blocking ?? findings, note);
+  }
+}
+
+/** A new run in the author's tab. */
+export function makeRun({ source, author, authorAgent, reviewer, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
+  const id = Date.now().toString(36);
+  return {
+    id,
+    created: Date.now(),
+    status: "running",
+    machine: source.machine,
+    cwd: source.cwd,
+    space: source.space,
+    tab: source.tab,
+    tabName: source.tabName,
+    author,
+    authorAgent,
+    reviewer,
+    plan,
+    base,
+    stack: true,
+    parallel,
+    merge,
+    slots: [{ k: 1, author, tab: source.tab, cwd: source.cwd, worktree: null }],
+    dir: `${DIR}/run-${id}`,
+    tasks: tasks.map((t) => ({
+      ...t,
+      state: "queued",
+      step: null,
+      round: 0,
+      maxRounds: PRESETS[t.effort].rounds,
+      history: [],
+    })),
+  };
+}
+
+// --- Slots: authors in worktrees, for tasks in parallel -------------------------------------
+
+// The worktree shares the main checkout's installed packages and its local agent notes, which git does not copy. A "node_modules/" ignore rule does not
+// match a symlink, so the shared exclude file gets a rule without the slash.
+const ADD_WORKTREE = `set -e
+root=$1; wt=$2; base=$3
+if [ -e "$wt/.git" ]; then
+  git -C "$wt" switch --quiet --detach "$base"
+else
+  mkdir -p "$(dirname "$wt")"
+  git -C "$root" worktree add --quiet --detach "$wt" "$base"
+fi
+exclude="$(git -C "$root" rev-parse --git-common-dir)/info/exclude"
+case "$exclude" in /*) ;; *) exclude="$root/$exclude" ;; esac
+mkdir -p "$(dirname "$exclude")"; touch "$exclude"
+grep -qx node_modules "$exclude" || echo node_modules >> "$exclude"
+for f in CLAUDE.local.md AGENTS.local.md; do
+  [ -e "$root/$f" ] && [ ! -e "$wt/$f" ] && ln -s "$root/$f" "$wt/$f"
+done
+cd "$root"
+find . -maxdepth 4 -type d -name node_modules -prune -not -path "./.git/*" | while read -r d; do
+  d=\${d#./}
+  [ -e "$wt/$d" ] || { mkdir -p "$wt/$(dirname "$d")"; ln -s "$root/$d" "$wt/$d"; }
+done`;
+
+async function sh(run, script, args) {
+  const res = await exec("sh", ["-c", script, "sh", ...args], { cwd: run.cwd, on: run.machine, timeout: 120000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || "A shell step failed");
+  return res.stdout.trim();
+}
+
+// A slot author from an older version starts again between tasks, to get the current command line.
+const SLOT_VERSION = 2;
+
+/** A free slot with a live author, or a new slot while the run has room for one. */
+async function freeSlot(run) {
+  const busy = new Set(openTasks(run).map((t) => t.slot ?? 1));
+  const free = slotsOf(run).filter((s) => !busy.has(s.k));
+
+  // A closed slot 1 author still takes the task: the tick then asks the person, as before slots.
+  const live = free.find((s) => isLive(s.author)) ?? free.find((s) => s.k === 1);
+  if (live?.worktree && live.v !== SLOT_VERSION) return ensureSlot(run, live.k, true);
+  if (live) return live;
+
+  const closed = free.find((s) => s.worktree);
+  if (closed) return ensureSlot(run, closed.k);
+
+  if (slotsOf(run).length >= parallelOf(run)) return null;
+  return openSlot(run, slotsOf(run).length + 1);
+}
+
+// A slot keeps one path for each repo, so a trust prompt comes once per slot, not once per run.
+async function openSlot(run, k) {
+  const root = await sh(run, 'git -C "$1" rev-parse --show-toplevel', [run.cwd]);
+  const name = root.slice(root.lastIndexOf("/") + 1);
+  const folder = `${root.slice(0, root.lastIndexOf("/"))}/.herdr-worktrees`;
+  const stable = `${folder}/${name}-s${k}`;
+  const taken = runs().some((r) => r.id !== run.id && r.status !== "done" && slotsOf(r).some((s) => s.worktree === stable));
+  const worktree = taken ? `${folder}/${name}-${run.id}-s${k}` : stable;
+  const cwd = worktree + run.cwd.slice(root.length);
+
+  await sh(run, ADD_WORKTREE, [root, worktree, run.base]);
+  const slot = { k, root, worktree, cwd, author: null, tab: null };
+  updateRun(run.id, (r) => ({ slots: [...slotsOf(r), slot] }));
+  return ensureSlot(runById(run.id), k);
+}
+
+/** Starts the slot's author again in its worktree when it is not live. */
+async function ensureSlot(run, k, again = false) {
+  const slot = slotsOf(run).find((s) => s.k === k);
+  if (!again && isLive(slot.author)) return slot;
+
+  if (slot.tab) herdrRun("tab.close", { id: slot.tab });
+  const argv = await slotArgv(run, slot);
+  const { tab, terminal } = await openTab(run.space, `Drove · slot ${k}`, slot.cwd, argv);
+  const fresh = { ...slot, tab, author: terminal, v: SLOT_VERSION };
+  updateRun(run.id, (r) => ({ slots: slotsOf(r).map((s) => (s.k === k ? fresh : s)) }));
+
+  await waitReady(run, fresh);
+  return fresh;
+}
+
+// The author's own command line, so a slot author has the same model and flags, but not its session.
+async function slotArgv(run, slot) {
+  const res = await exec("hc", ["get", run.author, "--json"], { timeout: 20000 }).catch(() => null);
+  let argv = null;
+  try {
+    argv = JSON.parse(res?.stdout ?? "").foreground?.argv ?? null;
+  } catch {}
+  argv = withoutSession(argv?.length ? argv : [run.authorAgent.label === "Codex" ? "codex" : "claude"]);
+
+  const rust = await exec("test", ["-f", `${slot.root}/Cargo.toml`], { on: run.machine }).catch(() => null);
+  // One target folder for all slots gives each slot the programs that another branch built last.
+  return rust?.code === 0 ? ["env", `CARGO_TARGET_DIR=${slot.worktree}/target`, ...argv] : argv;
+}
+
+function withoutSession(argv) {
+  const program = argv[0].slice(argv[0].lastIndexOf("/") + 1);
+  if (program === "codex") return argv[1] === "resume" ? [argv[0], ...argv.slice(argv[2]?.startsWith("-") ? 2 : 3)] : argv;
+  if (program !== "claude") return argv;
+
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (["--resume", "-r", "--session-id"].includes(argv[i])) i++;
+    else if (!["--continue", "-c", "--fork-session"].includes(argv[i])) out.push(argv[i]);
+  }
+  return out;
+}
+
+// The trust prompts of Claude and Codex, without spaces. Only the person answers them.
+const TRUST_PROMPTS = ["Trustthisfolder?", "Trustandcontinue"];
+
+async function trustPrompt(terminal) {
+  const screen = (await exec("hc", ["read", terminal, "--lines", "40"]).catch(() => null))?.stdout ?? "";
+  const flat = screen.replace(/\s+/g, "");
+  return TRUST_PROMPTS.some((p) => flat.includes(p));
+}
+
+// An agent in a new worktree, such as a reviewer, can wait at a trust prompt. The run tells the person once.
+async function askTrust(run, task) {
+  if (task.outbox.asked || !(await trustPrompt(task.outbox.terminal))) return;
+
+  updateTask(run.id, task.n, { outbox: { ...task.outbox, asked: true } });
+  notify({
+    title: `Drove: task ${task.n} waits at a trust prompt`,
+    body: `Answer the prompt in the agent pane of task ${task.n}. The drove made its worktree from your repo.`,
+    level: "warning",
+    action: { name: "review.showrun" },
+  });
+}
+
+// A new folder can show a trust prompt. Only the person answers it: the run asks once and waits.
+async function waitReady(run, slot) {
+  const until = Date.now() + READY_TIMEOUT_MS;
+  let asked = false;
+
+  while (Date.now() < until) {
+    await exec("sleep", ["2"]);
+    const trust = await trustPrompt(slot.author);
+
+    if (trust && !asked) {
+      asked = true;
+      notify({
+        title: `Drove: slot ${slot.k} asks to trust its worktree`,
+        body: `Answer the prompt in the tab "Drove · slot ${slot.k}". The drove made ${slot.worktree} from your repo.`,
+        level: "warning",
+      });
+    }
+    if (!trust && statusOf(slot.author) === "idle") return;
+  }
+  throw new Error(`The slot ${slot.k} agent did not get ready.`);
+}
+
+/** Closes the slot tabs and removes their worktrees. The PRs keep the work. */
+export async function closeSlots(run) {
+  for (const slot of slotsOf(run).filter((s) => s.worktree)) {
+    if (slot.tab) herdrRun("tab.close", { id: slot.tab });
+    await sh(run, 'git -C "$1" worktree remove --force "$2" || true; rmdir "$(dirname "$2")" 2>/dev/null || true', [slot.root, slot.worktree])
+      .catch((e) => notify({ title: "Drove: a worktree stays", body: String(e?.message ?? e), level: "warning" }));
+  }
+}
+

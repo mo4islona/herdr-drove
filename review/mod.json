@@ -1,0 +1,31 @@
+{
+  "place": "none",
+  "title": "Review",
+  "palette": [
+    {
+      "title": "Review this tab",
+      "command": "review.start",
+      "words": "code review pr"
+    },
+    {
+      "title": "Open the ready review",
+      "command": "review.result",
+      "words": "code review pr approve"
+    },
+    {
+      "title": "Re-review after fixes",
+      "command": "review.rereview",
+      "words": "code review pr again"
+    },
+    {
+      "title": "Start a drove from a plan",
+      "command": "review.run",
+      "words": "drove code review run plan tasks orchestrator"
+    },
+    {
+      "title": "Show the drove",
+      "command": "review.showrun",
+      "words": "drove code review run progress"
+    }
+  ]
+}

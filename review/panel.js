@@ -1,0 +1,292 @@
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { theme, props, run as herdrRun, exec, notify } from "herdr";
+import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, parallelOf, PRESETS, ORCHESTRATOR } from "./run.js";
+import { tabOf, isLive } from "./state.js";
+import { logo } from "./picker.js";
+import { button } from "./ui.js";
+
+const SPINNER = "mods/workspace-chrome/spinner.svg";
+const CHECK = "mods/workspace-chrome/circle-check.svg";
+const WIDTH = 440;
+const HISTORY = 4;
+
+const STEP_TEXT = {
+  write: "The author writes the task",
+  review: "The reviewer reviews",
+  decide: "The orchestrator decides",
+  fix: "The author fixes the findings",
+  "verify-wait": "Approved · waits for the full test set",
+  verify: "Approved · the author updates the branch and runs the full test set",
+};
+
+const NEEDS_ACTIONS = {
+  dispute: [["reviewer", "Reviewer is right", true], ["author", "Author is right"], ["more", "One more round"], ["skip", "Skip"]],
+  limit: [["more", "One more round", true], ["author", "Approve as is"], ["skip", "Skip"]],
+  stalled: [["retry", "Send again", true], ["skip", "Skip"]],
+  closed: [["retry", "Send again", true], ["skip", "Skip"]],
+  tests: [["retry", "Run the tests again", true], ["force", "Merge anyway"], ["skip", "Skip"]],
+  merge: [["merge", "Merge again", true], ["merged", "I merged it"], ["leave", "Leave it open"]],
+};
+
+const HISTORY_LABEL = { write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict" };
+
+// The state colors of the design: green approved, amber in work.
+const APPROVED = "#6cc08b";
+const WORKING = "#e5b350";
+
+function elapsed(ms) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function link(id, text, action) {
+  return div().id(id).flex_none().text_size(12.5).text_color(theme().accent).cursor_pointer()
+    .hover((s) => s.underline()).on_click(action).child(text);
+}
+
+/** The run panel: the agents, the progress and the task list of one run. */
+export class RunPanel {
+  init(cx) {
+    this.id = props().id;
+    this.opened = new Set();
+    this.repoUrl = null;
+    cx.timer.every(5000, (cx) => cx.notify());
+
+    const run = runById(this.id);
+    if (!run) return;
+
+    // The PR links need the web URL of the repo; gh knows it also for an SSH remote.
+    cx.spawn(async (cx) => {
+      const out = await exec("gh", ["repo", "view", "--json", "url", "-q", ".url"], { cwd: run.cwd, on: run.machine }).catch(() => null);
+      if (out?.code === 0) this.repoUrl = out.stdout.trim();
+      cx.notify();
+    });
+  }
+
+  act(run, task, action, cx) {
+    if (this.busy) return;
+    this.busy = true;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        await resolve(run, task, action);
+      } catch (e) {
+        notify({ title: "Drove: the decision failed", body: String(e?.message ?? e), level: "error" });
+      }
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  showAgent(terminal, tab) {
+    if (!terminal) return;
+    herdrRun("tab.select", { id: tabOf(terminal, tab) });
+    herdrRun("pane.focus", { terminal });
+  }
+
+  prLink(run, task) {
+    const t = theme();
+    const text = `PR #${task.pr}`;
+
+    if (!this.repoUrl) return div().flex_none().text_size(12.5).text_color(t.muted).child(text);
+    return link(`pr-${task.n}`, text, () => exec("open", [`${this.repoUrl}/pull/${task.pr}`]))
+      .tooltip(task.state === "approved" ? "Open the PR" : "Open the draft PR");
+  }
+
+  header(run) {
+    const t = theme();
+    const done = run.tasks.filter((x) => x.state === "approved" || x.state === "skipped").length;
+    const togglePause = () => updateRun(run.id, { status: run.status === "paused" ? "running" : "paused" });
+    const canPause = run.status === "running" || run.status === "paused";
+    const close = async () => {
+      await closeSlots(run);
+      dropRun(run.id);
+      if (run.panel) herdrRun("pane.close", { pane: run.panel });
+    };
+
+    const agent = (role, icon, name) => h_flex().gap(6).items_center().min_w(0)
+      .child(div().w(92).flex_none().text_color(t.muted).child(role))
+      .child(icon)
+      .child(div().min_w(0).truncate().text_color(t.foreground).child(name));
+    const count = (n, word, color) => h_flex().gap(4).flex_none()
+      .child(div().font_semibold().text_color(color).child(String(n)))
+      .child(div().child(word));
+    const of = (state) => run.tasks.filter((x) => x.state === state).length;
+
+    const segment = (task) => {
+      const colors = { approved: APPROVED, skipped: t.dim, needs: t.blocked, active: WORKING };
+      return div().flex_1().h(6).rounded(3).bg(colors[task.state] ?? t.border);
+    };
+
+    const status = run.status === "running" ? "" : run.status;
+
+    return v_flex().gap(10).px(16).pt(14).pb(12).border_b(1).border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().truncate().text_size(15).font_semibold().child(`Drove · ${run.tabName}`))
+        .when(canPause, (el) => el.child(button(`rp-pause-${run.id}`, run.status === "paused" ? "Resume" : "Pause", {}, togglePause)))
+        .when(canPause, (el) => el.child(button(`rp-stop-${run.id}`, "Stop", {}, () => updateRun(run.id, { status: "stopped" }))))
+        .when(!canPause, (el) => el.child(button(`rp-close-${run.id}`, "Close the drove", {}, close))))
+      .child(v_flex().gap(3).text_size(13)
+        .child(agent("Orchestrator", logo({ icon: "icons/claude.svg" }, 14), ORCHESTRATOR.label))
+        .child(agent("Author", logo(run.authorAgent, 14), run.authorAgent.label))
+        .child(agent("Reviewer", logo(run.reviewer.agent, 14), run.reviewer.label)))
+      .child(h_flex().gap(3).children(run.tasks.map(segment)))
+      .child(h_flex().gap(14).items_center().text_size(13).text_color(t.muted)
+        .child(count(done, "approved", APPROVED))
+        .child(count(of("active"), "in progress", WORKING))
+        .when(of("needs") > 0, (el) => el.child(count(of("needs"), "need you", t.blocked)))
+        .child(count(of("queued"), "queued", t.foreground))
+        .child(div().ml_auto().flex_none().child([status, elapsed((run.finished ?? Date.now()) - run.created)].filter(Boolean).join(" · "))));
+  }
+
+  icon(task) {
+    const t = theme();
+    if (task.state === "active") return svg(SPINNER).size(16).text_color(WORKING).spin(900);
+    if (task.state === "approved") return svg(CHECK).size(16).text_color(APPROVED);
+    if (task.state === "needs") return div().size(16).rounded(8).bg(t.blocked).flex().items_center().justify_center()
+      .text_size(11).font_semibold().text_color(t.background).child("!");
+    return div().size(14).m(1).rounded(7).border_1().border_color(t.dim);
+  }
+
+  // The links that help with the task in work: its PR, its agents and the last review.
+  links(run, task) {
+    const review = fileOf(run, task, `r${task.round}.md`);
+    const reviewerLive = Boolean(task.reviewer) && isLive(task.reviewer);
+
+    return h_flex().gap(14).flex_wrap()
+      .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)))
+      .when(task.state === "active" || task.state === "needs", (el) => el.child(link(`au-${task.n}`, "Author", () => this.showAgent(slotOf(run, task).author, slotOf(run, task).tab)).tooltip("Show the author pane")))
+      .when(reviewerLive, (el) => el.child(link(`rv-${task.n}`, "Reviewer", () => this.showAgent(task.reviewer, run.tab)).tooltip("Show the reviewer pane")))
+      .when(task.round > 0, (el) => el.child(link(`rf-${task.n}`, `Review ${task.round}`, () => exec("open", ["-t", review])).tooltip("Open the review file")));
+  }
+
+  history(task, count = HISTORY) {
+    const t = theme();
+
+    return v_flex().gap(3).text_size(12.5)
+      .children((task.history ?? []).slice(-count).map((h, i) => h_flex().id(`h-${task.n}-${i}`).gap(10).min_w(0)
+        .tooltip(h.text)
+        .child(div().w(64).flex_none().text_color(t.dim).child(HISTORY_LABEL[h.kind] ?? h.kind))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(h.text))));
+  }
+
+  // The task in work: the step, the links and the latest history.
+  activeBody(run, task) {
+    const t = theme();
+    const parts = [];
+    if (task.round > 0) parts.push(`Round ${task.round} of ${task.maxRounds}`);
+    parts.push(STEP_TEXT[task.step] ?? "Starting");
+    if (task.started) parts.push(elapsed(Date.now() - task.started));
+
+    return v_flex().gap(8)
+      .child(div().text_size(12.5).text_color(WORKING).child(parts.join(" · ")))
+      .child(this.links(run, task))
+      .when(Boolean(task.history?.length), (el) => el.child(this.history(task)));
+  }
+
+  needsBody(run, task) {
+    const t = theme();
+    const actions = NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
+
+    return v_flex().gap(8)
+      .child(div().text_size(12.5).text_color(t.foreground).child(task.needs?.summary ?? ""))
+      .child(h_flex().gap(6).flex_wrap()
+        .children(actions.map(([action, text, primary]) => button(`rp-${action}-${task.n}`, this.busy ? "…" : text,
+          { primary: Boolean(primary), enabled: !this.busy }, (_e, cx) => this.act(run, task, action, cx)))))
+      .child(this.links(run, task));
+  }
+
+  // A click on a row shows these: the settings, the task text and, for a finished task, its links and full history.
+  details(run, task) {
+    const t = theme();
+    const open = task.state === "active" || task.state === "needs";
+    const rounds = task.state === "approved" ? `${task.round} of ${task.maxRounds} rounds` : `up to ${task.maxRounds} rounds`;
+    const facts = [`${PRESETS[task.effort].label} review`, rounds];
+    if (task.after) facts.push(`after task ${task.after}`);
+    if (task.base) facts.push(`from ${task.base}`);
+
+    return v_flex().gap(8).text_size(12.5)
+      .child(div().text_color(t.muted).child(facts.join(" · ")))
+      .when(Boolean(task.body), (el) => el.child(div().text_color(t.foreground).child(task.body)))
+      .when(!open && Boolean(task.pr), (el) => el.child(this.links(run, task)))
+      .when(!open && Boolean(task.history?.length), (el) => el.child(this.history(task, Infinity)));
+  }
+
+  toggle(task, cx) {
+    if (this.opened.has(task.n)) this.opened.delete(task.n);
+    else this.opened.add(task.n);
+    cx.notify();
+  }
+
+  // A one-line row: the title, then what matters for its state at the right.
+  trailing(run, task) {
+    const t = theme();
+
+    if (task.state === "approved") {
+      // A merged PR needs no word; the details show its rounds.
+      const merge = !run.merge || task.merged ? "" : task.mergeLeft ? "open" : "merging";
+      return h_flex().gap(10).items_center().flex_none()
+        .when(Boolean(merge), (el) => el.child(div().text_size(12).text_color(t.dim).child(merge)))
+        .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)));
+    }
+    if (task.state === "skipped") return div().flex_none().text_size(12).text_color(t.dim).child("Skipped");
+    if (task.state === "queued") {
+      const after = parallelOf(run) > 1 && task.after ? `after ${task.after} · ` : "";
+      return div().flex_none().text_size(12).text_color(t.dim).child(after.replace(/ · $/, ""));
+    }
+    return div();
+  }
+
+  row(run, task) {
+    const t = theme();
+    const open = task.state === "active" || task.state === "needs";
+    const background = task.state === "needs" ? t.selected : task.state === "active" ? t.hover : t.surface;
+    const titleColor = task.state === "queued" || task.state === "skipped" ? t.muted : t.foreground;
+
+    const shown = this.opened.has(task.n);
+
+    return h_flex().id(`task-${task.n}`).gap(10).px(16).py(open || shown ? 12 : 8).items_start()
+      .border_b(1).border_color(t.border).bg(background)
+      .child(div().pt(1).flex_none().child(this.icon(task)))
+      .child(v_flex().flex_1().min_w(0).gap(8)
+        .child(h_flex().id(`th-${task.n}`).gap(10).items_center().min_w(0).cursor_pointer()
+          .on_click((_e, cx) => this.toggle(task, cx))
+          .child(div().flex_1().min_w(0).text_size(13.5).text_color(titleColor)
+            .when(!shown, (el) => el.truncate().tooltip(task.title))
+            .when(open || shown, (el) => el.font_medium())
+            .child(`${task.n}. ${task.title}`))
+          .child(this.trailing(run, task)))
+        .when(shown, (el) => el.child(this.details(run, task)))
+        .when(task.state === "active", (el) => el.child(this.activeBody(run, task)))
+        .when(task.state === "needs", (el) => el.child(this.needsBody(run, task))));
+  }
+
+  render(cx) {
+    const t = theme();
+    const run = runById(this.id);
+
+    if (!run) {
+      return v_flex().size_full().p(16).bg(t.surface).text_color(t.muted).text_size(13).child("This drove is gone.");
+    }
+
+    // A new split takes half the tab; shrink it once to the panel width.
+    // The first size can come before the run knows its panel pane, so the size is kept for a later render.
+    const fit = (size) => {
+      this.width = size.width;
+      if (this.fitted || !run.panel) return;
+      this.fitted = true;
+      const extra = Math.round(size.width - WIDTH);
+      if (extra > 40) herdrRun("pane.resize", { pane: run.panel, direction: "left", px: extra });
+    };
+    if (this.width) fit({ width: this.width });
+
+    return v_flex().id("run-panel").size_full().min_h(0).bg(t.surface).text_color(t.foreground)
+      .on_size_change(fit)
+      .child(this.header(run))
+      .child(v_flex().id("run-tasks").flex_1().min_h(0).overflow_y_scrollbar()
+        .children(run.tasks.map((task) => this.row(run, task))));
+  }
+}

@@ -141,7 +141,7 @@ export class RunPanel {
         .when(canPause, (el) => el.child(iconButton(`rp-stop-${run.id}`, "stop", "Stop", () => updateRun(run.id, { status: "stopped" }))))
         .when(!canPause, (el) => el.child(button(`rp-close-${run.id}`, "Close the drove", {}, close))))
       .child(v_flex().gap(3).text_size(13)
-        .child(agent("Orchestrator", logo({ icon: "icons/claude.svg" }, 14), ORCHESTRATOR.label))
+        .child(agent("Orchestrator", logo({ icon: "icons/claude.svg" }, 14), (run.orchestrator ?? ORCHESTRATOR).label))
         .child(agent("Author", logo(run.authorAgent, 14), run.authorAgent.label))
         .child(agent("Reviewer", logo(run.reviewer.agent, 14), run.reviewer.label)))
       .child(h_flex().gap(3).children(run.tasks.map(segment)))

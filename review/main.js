@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, props, run, openOverlay, notify, nextCommand, checking, spaces, readTextFile, panes as panesNow } from "herdr";
+import { theme, props, run, openOverlay, notify, nextCommand, checking, spaces, readTextFile, layout, panes as panesNow } from "herdr";
 import { jobs, saveJobs, updateJob, dropJob, currentSource } from "./jobs.js";
 import { phase, migrate, isLive, statusOf, tabOf, turnAfterSend, pending } from "./state.js";
 import { Launch } from "./launch.js";
@@ -211,17 +211,18 @@ class Button {
     return runs().find((r) => r.status !== "stopped" && inTab(r));
   }
 
-  showRun(run) {
-    if (!run) return;
+  // Not `run`: that name is the herdr command function.
+  showRun(drove) {
+    if (!drove) return;
 
-    const panel = panesNow().find((p) => p.pane === run.panel);
+    const panel = panesNow().find((p) => p.pane === drove.panel);
     if (panel) {
       run("tab.select", { id: panel.tab });
       run("pane.focus", { pane: panel.pane });
       return;
     }
-    openRunPanel(run.id, run.author)
-      .then((pane) => updateRun(run.id, { panel: pane }))
+    openRunPanel(drove.id, drove.author)
+      .then((pane) => updateRun(drove.id, { panel: pane }))
       .catch((e) => notify({ title: "The Drove panel did not open", body: String(e?.message ?? e), level: "error" }));
   }
 
@@ -229,7 +230,7 @@ class Button {
   openNewRun() {
     const source = draftOf(shownTab())?.source ?? currentSource();
     if (!source) return;
-    openOverlay({ mod: "review", kind: "dialog", modal: true, width: 720, height: 760, props: { view: "newrun", source } });
+    openOverlay({ mod: "review", kind: "dialog", modal: true, width: 1080, height: 780, props: { view: "newrun", source } });
   }
 
   // A partial file can exist while the reviewer still works; phase() checks that.
@@ -302,6 +303,19 @@ class Button {
     return { text: task ? `Task ${task.n} of ${total} · ${step}` : "Drove starts", icon: spinner, action, accent: false };
   }
 
+  // The block takes only the width of the button. Its size reports the block, not the button, so the width comes from the text.
+  fitBlock(text, cx) {
+    if (checking()) return;
+
+    const estimate = 16 + 14 + 5 + text.length * 6.9 + 10;
+    const px = Math.ceil(estimate / 10) * 10;
+    if (px === this.blockPx) return;
+
+    this.blockPx = px;
+    const id = blockId(layout(), "review");
+    if (id) cx.spawn(async () => run("layout.resize", { id, px }));
+  }
+
   render(cx) {
     const t = theme();
     const stale = Date.now() - (this.polledAt ?? 0) > POLL_MS * 3;
@@ -371,7 +385,9 @@ class Button {
       .on_mouse_down("left", stop).on_click(action)
       .child(icon).child(text);
 
-    return h_flex().size_full().pr(10).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    this.fitBlock(text, cx);
+
+    return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
       .child(pill);
   }
 }
@@ -388,4 +404,14 @@ export default class Review extends View {
   render(cx) {
     return this.view.render(cx);
   }
+}
+
+function blockId(node, mod) {
+  if (!node || typeof node !== "object") return null;
+  if (node.type === "block" && node.content?.mod === mod) return node.id;
+  for (const child of node.children ?? node.root?.children ?? []) {
+    const id = blockId(child, mod);
+    if (id) return id;
+  }
+  return node.root ? blockId(node.root, mod) : null;
 }

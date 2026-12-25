@@ -183,3 +183,57 @@ export function prSelect(view) {
       .child(searchField(view))
       .child(list)));
 }
+
+/** True when two agent options name the same agent and model, or are both the tab's own agent. */
+export function sameOption(a, b) {
+  if (!a || !b) return false;
+  if (a.tab || b.tab) return Boolean(a.tab && b.tab);
+  return a.agent?.key === b.agent?.key && (a.model?.id ?? null) === (b.model?.id ?? null);
+}
+
+export function optionText(o) {
+  return o.label ?? [o.agent?.name, o.model?.name].filter(Boolean).join(" · ");
+}
+
+// A select over the models of the installed agents, grouped by agent. `extra`: options shown first, such as the tab's own agent.
+export function agentSelect(view, key, { list, current, extra = [], pick, width = 420 }) {
+  const t = theme();
+  const open = view.menu === key;
+  const words = view.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (o) => words.every((w) => optionText(o).toLowerCase().includes(w));
+  const options = [...extra.filter(matches), ...reviewerOptions(list, view.query)];
+
+  const shown = current
+    ? [logo(current.agent, 15), div().flex_1().truncate().text_size(12.8).child(optionText(current))]
+    : [div().flex_1().text_size(12.8).text_color(t.dim).child("Checking installed agents…")];
+
+  const rows = [];
+  let highlightedRow = 0;
+  options.forEach((o, i) => {
+    const grouped = !o.tab && o.agent !== options[i - 1]?.agent;
+    if (grouped) {
+      rows.push(h_flex().id(`${key}-grp-${o.agent.key}`).h(28).px(8).pt(4).gap(8).items_center().flex_none()
+        .child(logo(o.agent, 14))
+        .child(div().text_size(11.5).font_medium().text_color(t.muted).child(o.agent.name)));
+    }
+    if (i === view.highlight) highlightedRow = rows.length;
+
+    const content = o.tab
+      ? [logo(o.agent, 14), div().child(optionText(o))]
+      : [div().w(14), div().child(o.model?.name ?? "Default model")];
+    rows.push(option(`${key}-opt-${o.tab ? "tab" : `${o.agent.key}-${o.model?.id ?? "default"}`}`, i === view.highlight,
+      sameOption(o, current), content, (cx) => pick(o, cx)));
+  });
+  if (open) view.listScroll.scroll_to_item(highlightedRow);
+
+  const body = v_flex().id(`${key}-list`).max_h(300).overflow_y_scrollbar().track_scroll(view.listScroll)
+    .children(rows)
+    .when(options.length === 0, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No match")));
+
+  return Popup.new(`${key}-popup`, trigger(`${key}-trigger`, open, shown, (_e, cx) => view.toggleMenu(key, cx)))
+    .anchor("top_left")
+    .when(open, (p) => p.content(panel(`${key}-panel`, width, (cx) => view.closeMenu(cx))
+      .on_key_down((e, cx) => view.listKey(e, options, pick, cx))
+      .child(searchField(view))
+      .child(body)));
+}

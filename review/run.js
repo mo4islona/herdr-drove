@@ -64,13 +64,14 @@ function log(run, task, kind, text) {
 // --- The orchestrator ---------------------------------------------------------------------
 
 // `dirs`: folders outside `cwd` that it may read, such as the run's review files.
-async function orchestrate(name, vars, cwd, dirs = []) {
+// `who`: the drove's orchestrator model, ORCHESTRATOR when the drove has none of its own.
+async function orchestrate(name, vars, cwd, dirs = [], who = ORCHESTRATOR) {
   const prompt = await template(name, vars);
   const args = [
     "-p", prompt,
     ...dirs.flatMap((d) => ["--add-dir", d]),
-    "--model", ORCHESTRATOR.model,
-    "--effort", ORCHESTRATOR.effort,
+    "--model", who.model,
+    "--effort", who.effort ?? ORCHESTRATOR.effort,
     "--no-session-persistence",
     "--output-format", "text",
     "--disallowedTools", "Bash Edit Write NotebookEdit WebFetch WebSearch",
@@ -108,7 +109,7 @@ export async function runSplit(tab) {
   saveDraft(tab, { status: "splitting", started: Date.now(), error: null });
 
   try {
-    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine);
+    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine, draft.orchestrator ?? ORCHESTRATOR, draft.planBody);
     if (!draftOf(tab)) return;
     if (tasks.length === 0) throw new Error("The orchestrator found no tasks in the plan.");
     saveDraft(tab, { status: "ready", tasks, finished: Date.now() });
@@ -124,11 +125,12 @@ export async function runSplit(tab) {
 }
 
 /** Splits a plan into tasks with a suggested effort each. */
-export async function splitPlan(planPath, cwd, machine) {
-  const plan = await readTextFile(planPath.startsWith("/") ? planPath : `${cwd}/${planPath}`, { on: machine });
+// `body`: a pasted plan, in place of the file at `planPath`.
+export async function splitPlan(planPath, cwd, machine, who = ORCHESTRATOR, body = null) {
+  const plan = body ?? await readTextFile(planPath.startsWith("/") ? planPath : `${cwd}/${planPath}`, { on: machine });
   if (!plan) throw new Error(`No plan at ${planPath}`);
 
-  const out = await orchestrate("run-plan", { plan }, cwd);
+  const out = await orchestrate("run-plan", { plan }, cwd, [], who);
   return (out.tasks ?? []).map((t, i) => ({
     n: i + 1,
     title: String(t.title),
@@ -379,7 +381,7 @@ async function decide(run, task) {
     title: task.title, round: String(task.round), max: String(task.maxRounds),
     block: preset.block.join(", "),
     review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
-  }, run.cwd);
+  }, run.cwd, [], run.orchestrator ?? ORCHESTRATOR);
 
   const blocking = out.blocking ?? [];
   // A rejected finding that does not block needs no ruling: it cannot hold up the task.
@@ -435,7 +437,7 @@ async function arbitrate(run, task, { review, reply, dispute, blocking, summary,
     ...prVars(task), title: task.title, ids: dispute.join(", "), context,
     reviewFile: fileOf(run, task, `r${task.round}.md`),
     review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
-  }, slotOf(run, task).cwd, [run.dir]).catch(() => null);
+  }, slotOf(run, task).cwd, [run.dir], run.orchestrator ?? ORCHESTRATOR).catch(() => null);
 
   const rulings = (out?.rulings ?? []).filter((r) => dispute.includes(r.id));
   const ruled = (kind) => rulings.filter((r) => r.ruling === kind).map((r) => r.id);
@@ -747,7 +749,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorAgent, reviewer, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
+export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -761,6 +763,7 @@ export function makeRun({ source, author, authorAgent, reviewer, plan, tasks, ba
     author,
     authorAgent,
     reviewer,
+    orchestrator,
     plan,
     base,
     stack: true,

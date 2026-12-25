@@ -1,17 +1,18 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
-import { theme, props, closeOverlay, exec } from "herdr";
-import { reviewers, defaultReviewer } from "./jobs.js";
+import { v_flex, h_flex, InputState, Textarea, TextareaState, ScrollHandle } from "gpui-base";
+import { theme, props, closeOverlay, exec, readTextFile, pickFiles } from "herdr";
+import { reviewers, defaultReviewer, reviewerArgv } from "./jobs.js";
 import { PRESETS, ORCHESTRATOR, DEFAULT_PARALLEL, makeRun, addRun, updateRun, draftOf, saveDraft, dropDraft } from "./run.js";
-import { openRunPanel } from "./start.js";
+import { openRunPanel, openTab } from "./start.js";
 import { Launch } from "./launch.js";
-import { reviewerSelect, logo } from "./picker.js";
-import { button, label } from "./ui.js";
+import { agentSelect, sameOption, optionText } from "./picker.js";
+import { button, segmented, stepper, toggle } from "./ui.js";
 
-const EFFORTS = Object.keys(PRESETS);
-const PARALLEL = [1, 2, 3];
+const MAX_PARALLEL = 8;
+const EFFORTS = Object.keys(PRESETS).map((key) => [key, PRESETS[key].label]);
+const SETTINGS_WIDTH = 400;
 
-/** The New run dialog: a plan file, a reviewer, then the tasks that the orchestrator split from the plan.
+/** The New drove dialog: settings on the left, the plan or its tasks on the right.
  *  Its work is a draft in shared state, so closing the dialog loses nothing and the split goes on. */
 export class NewRun {
   init(cx) {
@@ -20,6 +21,7 @@ export class NewRun {
     this.menu = null;
     this.query = "";
     this.highlight = 0;
+    this.pane = null;
     this.listScroll = ScrollHandle.new();
     this.search = InputState.new({ placeholder: "Search" });
     this.search.on("change", (_e, cx) => {
@@ -27,17 +29,29 @@ export class NewRun {
       this.highlight = 0;
       cx.notify();
     });
-    this.plan = InputState.new({ placeholder: "docs/plan.md" });
-    this.plan.set_value(this.draft()?.plan ?? "docs/plan.md");
+
+
+    this.slots = InputState.new({ value: String(this.parallel()) });
+    this.slots.on("change", (_e, cx) => {
+      const n = Number(this.slots.value());
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_PARALLEL) this.setParallel(n, cx, false);
+    });
+    this.slots.on("blur", (_e, cx) => this.slots.set_value(String(this.parallel())));
+
+    this.planName = this.draft()?.planName ?? null;
+    this.planBox = TextareaState.new({ placeholder: "Paste the plan here, or open a file" });
+    this.planBox.set_value(this.draft()?.planBody ?? "");
+    this.planBox.on("change", (_e, cx) => cx.notify());
+    // The draft keeps the text, so a closed dialog loses no paste.
+    this.planBox.on("blur", () => saveDraft(this.source.tab, { source: this.source, planBody: this.planBox.value(), planName: this.planName }));
+
     cx.timer.every(1000, (cx) => {
       if (this.splitting()) cx.notify();
     });
 
     cx.spawn(async (cx) => {
       this.list = await reviewers(this.source.machine);
-      const saved = this.draft()?.reviewer;
-      const agent = this.list.find((a) => a.key === saved?.key) ?? defaultReviewer(this.list, this.source.family);
-      if (agent) this.pickAgent(agent, saved?.model ?? agent.model, agent.effort);
+      this.restore();
       cx.notify();
     });
   }
@@ -55,28 +69,127 @@ export class NewRun {
     return status === "requested" || status === "splitting";
   }
 
-  // The chosen reviewer goes into the draft, so it comes back when the dialog opens again.
-  pickOption(o, cx) {
-    Launch.prototype.pickOption.call(this, o, cx);
-    saveDraft(this.source.tab, { source: this.source, reviewer: { key: this.agent.key, model: this.model?.id ?? null } });
+  // --- The agents ------------------------------------------------------------------------
+
+  // The agent of this tab, as the first author option.
+  tabOption() {
+    if (!this.source.terminal) return null;
+    const known = this.list.find((a) => a.name === this.source.program);
+    const agent = known ?? { key: "tab", name: this.source.program, icon: "icons/agent.svg", tint: true, family: this.source.family };
+    return { tab: true, agent, model: null, label: `${this.source.program} in this tab` };
   }
 
-  close() {
-    closeOverlay(props().overlay);
+  optionOf(saved, list) {
+    const agent = list.find((a) => a.key === saved?.key);
+    if (!agent) return null;
+    const model = agent.models.find((m) => m.id === saved.model) ?? agent.models.find((m) => m.id === agent.model) ?? agent.models[0] ?? null;
+    return { agent, model };
+  }
+
+  defaultOption(agent) {
+    if (!agent) return null;
+    return { agent, model: agent.models.find((m) => m.id === agent.model) ?? agent.models[0] ?? null };
+  }
+
+  orchestratorList() {
+    return this.list.filter((a) => a.key === "claude");
+  }
+
+  // The saved choices of the draft, else: the tab's agent writes, the other family reviews, ORCHESTRATOR decides.
+  restore() {
+    const draft = this.draft();
+
+    this.author = draft?.author?.tab ? this.tabOption() : this.optionOf(draft?.author, this.list);
+    this.author ??= this.tabOption() ?? this.defaultOption(this.list[0]);
+
+    this.reviewer = this.optionOf(draft?.reviewer, this.list)
+      ?? this.defaultOption(defaultReviewer(this.list, this.author?.agent?.family ?? this.source.family));
+
+    const claude = this.orchestratorList();
+    this.orchestrator = this.optionOf({ key: "claude", model: draft?.orchestrator?.model ?? ORCHESTRATOR.model }, claude);
+  }
+
+  save() {
+    const pick = (o) => (o ? { key: o.agent.key, model: o.model?.id ?? null } : null);
+    saveDraft(this.source.tab, {
+      source: this.source,
+      author: this.author?.tab ? { tab: true } : pick(this.author),
+      reviewer: pick(this.reviewer),
+      orchestrator: this.orchestrator?.model ? { model: this.orchestrator.model.id, label: this.orchestrator.model.name, effort: ORCHESTRATOR.effort } : null,
+    });
+  }
+
+  optionsOf(name) {
+    if (name === "author") return [this.tabOption(), ...this.list.flatMap((a) => (a.models.length ? a.models : [null]).map((model) => ({ agent: a, model })))].filter(Boolean);
+    const list = name === "orchestrator" ? this.orchestratorList() : this.list;
+    return list.flatMap((a) => (a.models.length ? a.models : [null]).map((model) => ({ agent: a, model })));
+  }
+
+  toggleMenu(name, cx) {
+    if (this.menu === name) {
+      this.closeMenu(cx);
+      return;
+    }
+    this.menu = name;
+    this.search.set_value("");
+    this.query = "";
+    this.highlight = Math.max(0, this.optionsOf(name).findIndex((o) => sameOption(o, this[name])));
+    cx.notify();
+  }
+
+  closeMenu(cx) {
+    this.menu = null;
+    this.search.blur();
+    cx.notify();
+  }
+
+  choose(name, o, cx) {
+    this[name] = o;
+    this.save();
+    this.closeMenu(cx);
+  }
+
+  // --- The plan --------------------------------------------------------------------------
+
+  // A chosen file fills the plan box, so the plan is always the text that the person sees.
+  browse(cx) {
+    cx.spawn(async (cx) => {
+      const [file] = (await pickFiles({ prompt: "Choose the plan file" })) ?? [];
+      if (!file) return;
+
+      const text = await readTextFile(file).catch(() => null);
+      if (text === null) {
+        this.error = `Cannot read ${file}`;
+        cx.notify();
+        return;
+      }
+
+      const inRepo = file.startsWith(`${this.source.cwd}/`);
+      this.planName = inRepo ? file.slice(this.source.cwd.length + 1) : file.split("/").pop();
+      this.planBox.set_value(text);
+      this.error = null;
+      this.pane = "plan";
+      cx.notify();
+    });
+  }
+
+  planReady() {
+    return Boolean(this.planBox.value().trim());
   }
 
   // The Button runs the split, so it goes on when this dialog closes.
   split(cx) {
-    if (this.splitting()) return;
+    if (this.splitting() || !this.planReady()) return;
+    this.save();
 
-    const reviewer = this.agent ? { key: this.agent.key, model: this.model?.id ?? null } : null;
-    saveDraft(this.source.tab, { source: this.source, plan: this.plan.value().trim(), reviewer, status: "requested", tasks: null, error: null });
+    const plan = this.planName ?? "the pasted plan";
+    saveDraft(this.source.tab, { plan, planName: this.planName, planBody: this.planBox.value(), status: "requested", tasks: null, error: null });
+    this.pane = "tasks";
     cx.notify();
   }
 
-  cycleEffort(task, cx) {
-    const next = EFFORTS[(EFFORTS.indexOf(task.effort) + 1) % EFFORTS.length];
-    saveDraft(this.source.tab, { tasks: this.tasks.map((t) => (t.n === task.n ? { ...t, effort: next } : t)) });
+  setEffort(task, effort, cx) {
+    saveDraft(this.source.tab, { tasks: this.tasks.map((t) => (t.n === task.n ? { ...t, effort } : t)) });
     cx.notify();
   }
 
@@ -84,9 +197,10 @@ export class NewRun {
     return this.draft()?.parallel ?? DEFAULT_PARALLEL;
   }
 
-  cycleParallel(cx) {
-    const next = PARALLEL[(PARALLEL.indexOf(this.parallel()) + 1) % PARALLEL.length];
-    saveDraft(this.source.tab, { source: this.source, parallel: next });
+  // `typed`: false when the field itself changed, so its text stays as the person typed it.
+  setParallel(n, cx, typed = true) {
+    saveDraft(this.source.tab, { source: this.source, parallel: n });
+    if (typed) this.slots.set_value(String(n));
     cx.notify();
   }
 
@@ -94,9 +208,8 @@ export class NewRun {
     return this.draft()?.merge === undefined ? "squash" : this.draft().merge;
   }
 
-  toggleMerge(cx) {
-    saveDraft(this.source.tab, { source: this.source, merge: this.merge() ? null : "squash" });
-    cx.notify();
+  close() {
+    closeOverlay(props().overlay);
   }
 
   discard() {
@@ -104,18 +217,7 @@ export class NewRun {
     this.close();
   }
 
-  progress() {
-    const t = theme();
-    const seconds = Math.round((Date.now() - (this.draft()?.started ?? Date.now())) / 1000);
-
-    return v_flex().flex_1().items_center().justify_center().gap(10).p(24).rounded(8).border_1().border_color(t.border)
-      .child(h_flex().gap(10).items_center()
-        .child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900))
-        .child(div().text_size(14).font_medium().child(`The orchestrator splits ${this.draft()?.plan} into tasks · ${seconds} s`)))
-      .child(div().text_size(13).text_color(t.muted).child("This takes up to a minute or two."))
-      .child(div().text_size(13).text_color(t.muted)
-        .child("You can close this dialog: the split goes on, and the tab bar button shows when it is ready."));
-  }
+  // --- The start -------------------------------------------------------------------------
 
   start(cx) {
     if (this.starting) return;
@@ -135,111 +237,154 @@ export class NewRun {
     });
   }
 
+  // The tab's agent writes in this tab; another author starts in a new tab in the same folder.
+  async authorTerminal() {
+    const src = this.source;
+    if (this.author.tab) {
+      if (!src.terminal) throw new Error("No agent runs in this tab.");
+      return { terminal: src.terminal, tab: src.tab };
+    }
+
+    const { agent, model } = this.author;
+    const efforts = model?.efforts ?? [];
+    const effort = efforts.includes("high") ? "high" : agent.effort;
+    return openTab(src.space, "Drove · author", src.cwd, reviewerArgv(agent, model?.id, effort));
+  }
+
   async launch() {
     const src = this.source;
-    if (!src.terminal) throw new Error("No agent runs in this tab. Start the author agent first.");
-
     const branch = await exec("git", ["branch", "--show-current"], { cwd: src.cwd, on: src.machine });
     const base = branch.stdout.trim();
     if (!base) throw new Error("The folder has no checked-out branch.");
 
-    const known = this.list.find((a) => a.name === src.program);
-    const authorAgent = { label: src.program, icon: known?.icon ?? "icons/agent.svg", tint: known ? known.tint : true };
+    const { terminal, tab } = await this.authorTerminal();
+    const a = this.author.agent;
+    const authorAgent = { label: this.author.model?.name ?? a.name, icon: a.icon ?? "icons/agent.svg", tint: a.tint ?? true };
+    const r = this.reviewer;
     const reviewer = {
-      agent: { key: this.agent.key, run: this.agent.run, icon: this.agent.icon, tint: this.agent.tint, name: this.agent.name },
-      model: this.model?.id ?? null,
-      label: this.model?.name ?? this.agent.name,
-      efforts: this.model?.efforts ?? [],
+      agent: { key: r.agent.key, run: r.agent.run, icon: r.agent.icon, tint: r.agent.tint, name: r.agent.name },
+      model: r.model?.id ?? null,
+      label: r.model?.name ?? r.agent.name,
+      efforts: r.model?.efforts ?? [],
     };
+    const orchestrator = { label: this.orchestrator.model.name, model: this.orchestrator.model.id, effort: ORCHESTRATOR.effort };
 
-    const run = makeRun({ source: src, author: src.terminal, authorAgent, reviewer, plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), merge: this.merge() });
+    const run = makeRun({
+      source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
+      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), merge: this.merge(),
+    });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
     dropDraft(src.tab);
-    const panel = await openRunPanel(run.id, src.terminal);
+    const panel = await openRunPanel(run.id, terminal);
     updateRun(run.id, { panel });
   }
 
-  taskRow(task, cx) {
-    const t = theme();
-    const preset = PRESETS[task.effort];
+  // --- The view --------------------------------------------------------------------------
 
-    return h_flex().id(`nr-task-${task.n}`).gap(10).px(10).py(8).items_start().border_b(1).border_color(t.border)
-      .child(div().w(22).flex_none().text_color(t.dim).child(String(task.n)))
-      .child(div().flex_1().min_w(0).child(task.title))
-      .child(div().w(64).flex_none().text_size(12.5).text_color(t.dim).child(task.after ? `after ${task.after}` : "base"))
-      .child(h_flex().id(`nr-effort-${task.n}`).w(96).h(28).px(10).flex_none().items_center().rounded(14).cursor_pointer()
-        .bg(t.raised).hover((s) => s.bg(t.hover)).text_size(12.5)
-        .on_click((_e, cx) => this.cycleEffort(task, cx))
-        .child(`${preset.label} ▾`))
-      .child(div().w(64).flex_none().text_size(12.5).text_color(t.muted).child(`${preset.rounds} ${preset.rounds === 1 ? "round" : "rounds"}`));
+  settings() {
+    const t = theme();
+    const row = (title, control) => v_flex().gap(6).child(div().text_size(12.5).text_color(t.muted).child(title)).child(control);
+
+    return v_flex().w(SETTINGS_WIDTH).flex_none().gap(18)
+      .child(row("Author", agentSelect(this, "author", {
+        list: this.list, current: this.author, extra: [this.tabOption()].filter(Boolean), pick: (o, cx) => this.choose("author", o, cx),
+      })))
+      .child(row("Reviewer", agentSelect(this, "reviewer", {
+        list: this.list, current: this.reviewer, pick: (o, cx) => this.choose("reviewer", o, cx),
+      })))
+      .child(row("Orchestrator", agentSelect(this, "orchestrator", {
+        list: this.orchestratorList(), current: this.orchestrator, pick: (o, cx) => this.choose("orchestrator", o, cx),
+      })))
+      .child(row("Tasks at once", stepper("nr-parallel", this.slots, this.parallel(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setParallel(n, cx))))
+      .child(row("After approval", toggle("nr-merge", Boolean(this.merge()), "Squash and merge", (on, cx) => {
+        saveDraft(this.source.tab, { source: this.source, merge: on ? "squash" : null });
+        cx.notify();
+      })));
   }
 
-  render(cx) {
+  progress() {
     const t = theme();
-    const rounds = (this.tasks ?? []).reduce((sum, task) => sum + PRESETS[task.effort].rounds, 0);
-    const ready = Boolean(this.tasks?.length) && Boolean(this.agent) && !this.starting;
+    const seconds = Math.round((Date.now() - (this.draft()?.started ?? Date.now())) / 1000);
+
+    return v_flex().flex_1().items_center().justify_center().gap(10).p(24)
+      .child(h_flex().gap(10).items_center()
+        .child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900))
+        .child(div().text_size(14).font_medium().child(`${optionText(this.orchestrator ?? { label: ORCHESTRATOR.label })} splits the plan · ${seconds} s`)))
+      .child(div().text_size(13).text_color(t.muted).child("You can close this dialog. The tab bar button shows when the tasks are ready."));
+  }
+
+  taskRow(task) {
+    const t = theme();
+    return h_flex().id(`nr-task-${task.n}`).gap(10).px(12).py(8).items_center().border_b(1).border_color(t.border)
+      .child(div().w(22).flex_none().text_size(12.5).text_color(t.dim).child(String(task.n)))
+      .child(div().id(`nr-title-${task.n}`).flex_1().min_w(0).truncate().text_size(13).tooltip(task.body || task.title).child(task.title))
+      .child(segmented(`nr-effort-${task.n}`, EFFORTS, task.effort, (effort, cx) => this.setEffort(task, effort, cx)));
+  }
+
+  preview() {
+    const t = theme();
+    const splitting = this.splitting();
+    const pane = this.pane ?? (this.tasks || splitting ? "tasks" : "plan");
+    const taskCount = this.tasks?.length ? `Tasks · ${this.tasks.length}` : "Tasks";
+
+    let body;
+    if (pane === "plan") {
+      body = v_flex().flex_1().min_h(0).p(12)
+        .child(Textarea.new(this.planBox).size_full().text_size(13).text_color(t.foreground));
+    } else if (splitting) {
+      body = this.progress();
+    } else if (this.tasks?.length) {
+      body = v_flex().id("nr-tasks").flex_1().min_h(0).overflow_y_scrollbar().children(this.tasks.map((task) => this.taskRow(task)));
+    } else {
+      body = v_flex().flex_1().items_center().justify_center().text_size(13).text_color(t.muted)
+        .child("Split the plan to see its tasks.");
+    }
+
+    return v_flex().flex_1().min_w(0).h_full().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.background)
+      .child(h_flex().h(44).px(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(segmented("nr-pane", [["plan", "Plan"], ["tasks", taskCount]], pane, (v, cx) => {
+          this.pane = v;
+          cx.notify();
+        }))
+        .child(div().flex_1())
+        .when(pane === "plan", (el) => el
+          .when(Boolean(this.planName), (el) => el.child(div().max_w(260).truncate().text_size(12.5).text_color(t.dim).child(this.planName)))
+          .child(div().id("nr-open").px(6).text_size(12.5).text_color(t.accent).cursor_pointer()
+            .hover((s) => s.underline())
+            .on_click((_e, cx) => this.browse(cx))
+            .child("Open a file…")))
+        .when(pane === "tasks" && Boolean(this.tasks?.length) && !splitting, (el) => el
+          .child(button("nr-resplit", "Split again", {}, (_e, cx) => this.split(cx)))))
+      .child(body);
+  }
+
+  render() {
+    const t = theme();
     const splitting = this.splitting();
     const error = this.error ?? this.draft()?.error;
-    const splitText = splitting ? "Splitting…" : this.tasks ? "Split again" : "Split the plan";
+    const hasTasks = Boolean(this.tasks?.length) && !splitting;
+    const agentsReady = Boolean(this.author && this.reviewer && this.orchestrator);
+    const summary = hasTasks ? `${this.tasks.length} PRs · ${this.parallel()} at once` : "";
 
-    return v_flex().id("new-run").size_full().min_h(0).p(20).bg(t.popover).text_color(t.foreground).text_size(13.5)
-      .child(div().text_size(16).font_semibold().child("New drove"))
-      .child(div().pt(4).text_size(13).text_color(t.muted)
-        .child("Each task becomes a PR, and a reviewer reviews it until approval or the round limit. A task starts when the task it builds on is approved."))
+    const primary = hasTasks
+      ? button("nr-start", this.starting ? "Starting…" : "Start the drove", { primary: true, enabled: agentsReady && !this.starting }, (_e, cx) => this.start(cx))
+      : button("nr-split", splitting ? "Splitting…" : "Split the plan", { primary: true, enabled: this.planReady() && !splitting }, (_e, cx) => this.split(cx));
 
-      .child(label("Author and orchestrator"))
-      .child(h_flex().gap(16).text_size(13)
-        .child(h_flex().gap(6).items_center().child(div().text_color(t.dim).child("Author")).child(this.source.program ?? "no agent in this tab"))
-        .child(h_flex().gap(6).items_center().child(div().text_color(t.dim).child("Orchestrator"))
-          .child(logo({ icon: "icons/claude.svg" }, 14)).child(ORCHESTRATOR.label)))
-
-      .child(label("Reviewer"))
-      .child(reviewerSelect(this))
-
-      .child(label("Tasks at once"))
-      .child(h_flex().gap(10).items_center()
-        .child(h_flex().id("nr-parallel").h(30).px(12).items_center().rounded(15).cursor_pointer()
-          .bg(t.raised).hover((s) => s.bg(t.hover)).text_size(13)
-          .on_click((_e, cx) => this.cycleParallel(cx))
-          .child(`${this.parallel()} ▾`))
-        .child(div().text_size(12.5).text_color(t.muted)
-          .child(this.parallel() === 1 ? "One task at a time, in plan order." : "Slots after the first get their own worktree and tab.")))
-
-      .child(label("After approval"))
-      .child(h_flex().gap(10).items_center()
-        .child(h_flex().id("nr-merge").h(30).px(12).items_center().rounded(15).cursor_pointer()
-          .bg(t.raised).hover((s) => s.bg(t.hover)).text_size(13)
-          .on_click((_e, cx) => this.toggleMerge(cx))
-          .child(`${this.merge() ? "Squash and merge" : "Leave the PR open"} ▾`))
-        .child(div().text_size(12.5).text_color(t.muted)
-          .child(this.merge() ? "A task that builds on another starts after that PR is merged." : "PRs stack on the branch of the task they build on.")))
-
-      .child(label("Plan file"))
-      .child(h_flex().gap(8)
-        .child(h_flex().flex_1().h(36).px(10).items_center().rounded(8).border_1().border_color(t.input).bg(t.background)
-          .child(Input.new(this.plan).flex_1().text_size(13.5).text_color(t.foreground)))
-        .child(button("nr-split", splitText, { primary: !this.tasks, enabled: !splitting }, (_e, cx) => this.split(cx))))
-
-      .when(splitting, (el) => el.child(div().h(14)).child(this.progress()))
-
-      .when(Boolean(this.tasks?.length) && !splitting, (el) => el
-        .child(label("Tasks · \"after N\" builds on task N · click an effort to change it"))
-        .child(v_flex().id("nr-tasks").flex_1().min_h(0).overflow_y_scrollbar().rounded(8).border_1().border_color(t.border)
-          .children(this.tasks.map((task) => this.taskRow(task, cx)))))
-      .when(!this.tasks?.length && !splitting, (el) => el.child(div().flex_1()))
-
-      .when(Boolean(error), (el) => el.child(div().pt(10).text_size(13).text_color(t.blocked).child(error)))
-      .child(h_flex().pt(16).gap(8).items_center()
-        .child(div().flex_1().text_size(12.5).text_color(t.muted)
-          .child(this.tasks?.length ? `${this.tasks.length} PRs · ${this.parallel()} at once · ${rounds} rounds at most` : ""))
+    return v_flex().id("new-run").size_full().min_h(0).p(20).gap(16).bg(t.popover).text_color(t.foreground).text_size(13.5)
+      .child(v_flex().gap(4)
+        .child(div().text_size(16).font_semibold().child("New drove"))
+        .child(div().text_size(13).text_color(t.muted).child("Each task of the plan becomes a PR that a reviewer from another model reviews.")))
+      .child(h_flex().flex_1().min_h(0).gap(20).items_stretch()
+        .child(this.settings())
+        .child(this.preview()))
+      .when(Boolean(error), (el) => el.child(div().text_size(13).text_color(t.blocked).child(error)))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(12.5).text_color(t.muted).child(summary))
         .child(button("nr-close", "Close", {}, () => this.close()))
         .when(Boolean(this.draft()), (el) => el.child(button("nr-discard", "Discard", {}, () => this.discard())))
-        .child(button("nr-start", this.starting ? "Starting…" : "Start the drove", { primary: true, enabled: ready }, (_e, cx) => this.start(cx))));
+        .child(primary));
   }
 }
 
-// The reviewer select needs the same menu methods as the Review dialog.
-for (const name of ["pickAgent", "pickModel", "toggleMenu", "closeMenu", "listKey"]) {
-  NewRun.prototype[name] = Launch.prototype[name];
-}
+NewRun.prototype.listKey = Launch.prototype.listKey;

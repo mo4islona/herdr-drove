@@ -43,19 +43,33 @@ function rank(f) {
   return i < 0 ? SEVERITY.length : i;
 }
 
-// The text that explains one finding: its own section, or the last cell of its row in a table.
-function sectionOf(markdown, id) {
-  const lines = markdown.split("\n");
-  const head = lines.findIndex((l) => new RegExp(`^#{2,4}\\s+${id}\\b`).test(l));
-  if (head >= 0) {
-    const rest = lines.slice(head + 1);
-    const end = rest.findIndex((l) => /^#{1,4}\s/.test(l));
-    return rest.slice(0, end < 0 ? undefined : end).join("\n").trim();
-  }
+// One pass over a review: the text for each finding, from its own section, else from the last cell of its table row.
+function sectionsOf(markdown) {
+  const sections = new Map();
+  const rows = new Map();
+  let id = null;
+  let lines = [];
+  const close = () => {
+    if (id) sections.set(id, lines.join("\n").trim());
+    id = null;
+    lines = [];
+  };
 
-  const row = lines.find((l) => new RegExp(`^\\|\\s*${id}\\s*\\|`).test(l));
-  const cells = row ? row.split("|").map((c) => c.trim()).filter(Boolean) : [];
-  return cells.at(-1) ?? "";
+  for (const line of markdown.split("\n")) {
+    if (/^#{1,4}\s/.test(line)) {
+      close();
+      id = /^#{1,4}\s+(F\d+)\b/.exec(line)?.[1] ?? null;
+      continue;
+    }
+    if (id) lines.push(line);
+
+    const row = /^\|\s*(F\d+)\s*\|/.exec(line);
+    if (row) rows.set(row[1], line.split("|").map((c) => c.trim()).filter(Boolean).at(-1) ?? "");
+  }
+  close();
+
+  for (const [key, text] of rows) if (!sections.has(key)) sections.set(key, text);
+  return sections;
 }
 
 function parse(text) {
@@ -88,7 +102,7 @@ function threads(rounds, last, rulings, decisions) {
       if (!stillClosed) {
         const first = thread.entries.length === 0;
         const label = first ? `Reviewer · round ${r}` : `Reviewer · round ${r} · ${STATE_TEXT[f.status] ?? f.status}`;
-        thread.entries.push({ label, text: sectionOf(data.md, f.id), state: first ? null : f.status });
+        thread.entries.push({ label, text: data.sections.get(f.id) ?? "", state: first ? null : f.status });
       }
 
       const answer = data.reply.get(f.id);
@@ -134,7 +148,12 @@ export class Reviews {
       for (let r = 1; r <= round; r++) {
         const [md, review, reply] = await Promise.all([read(`r${r}.md`), read(`r${r}.json`), read(`r${r}-reply.json`)]);
         const answers = parse(reply)?.findings ?? [];
-        this.rounds.set(r, { md: md ?? "", findings: parse(review)?.findings ?? [], reply: new Map(answers.map((f) => [f.id, f])) });
+        this.rounds.set(r, {
+          md: md ?? "",
+          sections: sectionsOf(md ?? ""),
+          findings: parse(review)?.findings ?? [],
+          reply: new Map(answers.map((f) => [f.id, f])),
+        });
       }
       this.loaded = true;
       cx.notify();
@@ -197,7 +216,13 @@ export class Reviews {
 
   findings(task, last) {
     const t = theme();
-    const { open, closed } = threads(this.rounds, last, task?.decision?.rulings ?? [], (task?.history ?? []).filter((h) => h.kind === "you"));
+    // A render must stay fast: the threads change only with a new ruling or decision.
+    const key = `${task?.history?.length ?? 0}`;
+    if (this.threadsKey !== key) {
+      this.threadsKey = key;
+      this.threads = threads(this.rounds, last, task?.decision?.rulings ?? [], (task?.history ?? []).filter((h) => h.kind === "you"));
+    }
+    const { open, closed } = this.threads;
 
     return v_flex().gap(2)
       .child(div().pb(4).text_size(12.5).text_color(t.muted).child(`${open.length} open · ${closed.length} closed`))

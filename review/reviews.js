@@ -21,9 +21,11 @@ const CHIP = {
 const FIXED = "#6cc08b";
 const KEPT = "#e5b350";
 
-function chip(severity) {
+// A bug also shows its impact; reviews from before the impact field have none.
+function chip(severity, impact) {
   const [bg, fg] = CHIP[severity] ?? CHIP.nit;
-  return div().flex_none().px(7).rounded(9).text_size(12).bg(bg).text_color(fg).child(severity ?? "finding");
+  const text = severity === "bug" && impact ? `bug · ${impact}` : severity ?? "finding";
+  return div().flex_none().px(7).rounded(9).text_size(12).bg(bg).text_color(fg).child(text);
 }
 
 // The state of a finding, or of an author answer: fixed, rejected, or still open.
@@ -38,9 +40,14 @@ function mark(state) {
 // "accepted" is the reviewer's word for a rejection that holds.
 const STATE_TEXT = { new: "open", kept: "kept open", fixed: "fixed", accepted: "rejected" };
 
+const IMPACT = ["high", "medium", "low"];
+
+// Bugs first, high impact first; then the other severities.
 function rank(f) {
   const i = SEVERITY.indexOf(f.severity);
-  return i < 0 ? SEVERITY.length : i;
+  const severity = i < 0 ? SEVERITY.length : i;
+  const j = IMPACT.indexOf(f.impact);
+  return severity * 10 + (j < 0 ? IMPACT.length : j);
 }
 
 // One pass over a review: the text for each finding, from its own section, else from the last cell of its table row.
@@ -118,7 +125,13 @@ function threads(rounds, last, rulings, decisions, context) {
         thread.entries.push({ label: "Author", text: got ? "No answer to this finding." : `Not sent to the author${why}.` });
       }
 
-      Object.assign(thread, { title: f.title ?? thread.title, severity: f.severity ?? thread.severity, status: f.status, where: f.where ?? thread.where });
+      Object.assign(thread, {
+        title: f.title ?? thread.title,
+        severity: f.severity ?? thread.severity,
+        impact: f.impact ?? thread.impact,
+        status: f.status,
+        where: f.where ?? thread.where,
+      });
       byId.set(f.id, thread);
     }
   }
@@ -142,7 +155,7 @@ function threads(rounds, last, rulings, decisions, context) {
   const number = (t) => Number(t.id.replace(/\D/g, "")) || 0;
   const all = [...byId.values()];
   const open = all.filter((t) => OPEN.has(t.status)).sort((a, b) => rank(a) - rank(b) || number(a) - number(b));
-  const closed = all.filter((t) => !OPEN.has(t.status)).sort((a, b) => number(a) - number(b));
+  const closed = all.filter((t) => !OPEN.has(t.status)).sort((a, b) => rank(a) - rank(b) || number(a) - number(b));
   return { open, closed };
 }
 
@@ -153,7 +166,7 @@ export class Reviews {
     this.rounds = new Map();
     this.opened = new Set();
     this.full = false;
-    this.closedShown = false;
+    this.filter = "all";
 
     cx.spawn(async (cx) => {
       const run = runById(id);
@@ -224,7 +237,7 @@ export class Reviews {
         .child(div().flex_1().min_w(0).text_size(13).text_color(closed ? t.muted : t.foreground)
           .when(!shown, (el) => el.truncate())
           .child(thread.title ?? ""))
-        .child(chip(thread.severity)))
+        .child(chip(thread.severity, thread.impact)))
       .when(shown, (el) => el.child(v_flex().gap(10).pl(50).pr(8).pb(6).text_size(12.5)
         .when(Boolean(thread.where), (el) => el.child(div().text_color(t.dim).child(thread.where)))
         .children(thread.entries.map((e, i) => this.entry(thread, e, i)))));
@@ -242,16 +255,32 @@ export class Reviews {
       this.threads = threads(this.rounds, last, task?.decision?.rulings ?? [], (task?.history ?? []).filter((h) => h.kind === "you"), context);
     }
     const { open, closed } = this.threads;
+    const lists = { all: [...open, ...closed], open, closed };
 
     return v_flex().gap(2)
-      .child(div().pb(4).text_size(12.5).text_color(t.muted).child(`${open.length} open · ${closed.length} closed`))
-      .children(open.map((th) => this.thread(th)))
-      .when(closed.length > 0, (el) => el
-        .child(div().pt(6).child(link("rv-closed", this.closedShown ? "Hide the closed findings" : `Show ${closed.length} closed`, (_e, cx) => {
-          this.closedShown = !this.closedShown;
-          cx.notify();
-        })))
-        .when(this.closedShown, (el) => el.children(closed.map((th) => this.thread(th)))));
+      .children(lists[this.filter].map((th) => this.thread(th)))
+      .when(lists[this.filter].length === 0, (el) => el.child(div().py(6).text_size(13).text_color(t.muted).child("No findings here.")));
+  }
+
+  // All, open or closed findings, with the count of each.
+  switcher() {
+    const t = theme();
+    const { open, closed } = this.threads ?? { open: [], closed: [] };
+    const options = [["all", "All", open.length + closed.length], ["open", "Open", open.length], ["closed", "Closed", closed.length]];
+
+    return h_flex().gap(2).p(2).rounded(8).bg(t.background).flex_none()
+      .children(options.map(([key, text, count]) => {
+        const active = this.filter === key;
+        return h_flex().id(`rv-filter-${key}`).h(26).px(10).gap(6).items_center().rounded(6).text_size(12.5).cursor_pointer()
+          .when(active, (el) => el.bg(t.raised).text_color(t.foreground))
+          .when(!active, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+          .on_click((_e, cx) => {
+            this.filter = key;
+            cx.notify();
+          })
+          .child(text)
+          .child(div().text_color(t.dim).child(String(count)));
+      }));
   }
 
   render() {
@@ -271,7 +300,8 @@ export class Reviews {
     return v_flex().id("reviews").size_full().min_h(0).p(18).gap(14).bg(t.popover).text_color(t.foreground)
       .child(h_flex().gap(12).items_center().h(28)
         .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(title))
-        .when(this.full, (el) => el.child(this.roundPicker(round))))
+        .when(this.full, (el) => el.child(this.roundPicker(round)))
+        .when(!this.full && this.loaded, (el) => el.child(this.switcher())))
       .child(v_flex().id("rv-scroll").flex_1().min_h(0).overflow_y_scrollbar().pr(6).child(body))
       .child(h_flex().gap(8).items_center()
         .child(link("rv-full", this.full ? "Findings" : "Full text", (_e, cx) => {

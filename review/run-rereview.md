@@ -13,6 +13,7 @@ Write two files, in this order:
 
 1. The result as Markdown to `{{file}}`.
 2. This JSON to `{{json}}`, with every previous finding and every new one:
-   `{"findings": [{"id": "F1", "severity": "...", "status": "fixed" | "accepted" | "kept" | "new", "title": "...", "where": "file:line"}]}`
+   `{"findings": [{"id": "F1", "severity": "...", "impact": "high" | "medium" | "low", "status": "fixed" | "accepted" | "kept" | "new", "title": "...", "where": "file:line"}]}`
+   Give `impact` for bugs only: `high` is data loss, a wrong result that users see, a security hole or a crash in a main path; `medium` is wrong behavior in an edge case that normal use can reach; `low` is a rare edge case or a small cost. Keep the impact of a previous bug unless the code changed it.
 
 Then reply only "Review written".

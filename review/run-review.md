@@ -11,11 +11,17 @@ Check four things, in this order:
 
 Verify each finding against the code before you report it. For each finding give `file:line`, what is wrong, a concrete failure or cost, and the fix. The findings with severity {{block}} block this task.
 
+Give each bug an impact:
+- `high`: data loss, a wrong result that users see, a security hole, or a crash in a main path.
+- `medium`: wrong behavior in an edge case that normal use can reach.
+- `low`: a rare edge case, or a small cost.
+
 Write two files, in this order:
 
 1. The review as Markdown to `{{file}}`. Number the findings F1, F2, ...
 2. This JSON to `{{json}}`:
-   `{"findings": [{"id": "F1", "severity": "bug" | "complexity" | "reuse" | "comment" | "nit", "status": "new", "title": "...", "where": "file:line"}]}`
+   `{"findings": [{"id": "F1", "severity": "bug" | "complexity" | "reuse" | "comment" | "nit", "impact": "high" | "medium" | "low", "status": "new", "title": "...", "where": "file:line"}]}`
+   Give `impact` for bugs only.
    With no findings, write `{"findings": []}`.
 
 Then reply only "Review written".

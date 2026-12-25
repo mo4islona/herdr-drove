@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, run as herdrRun, exec, notify, openOverlay } from "herdr";
+import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminals } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
 import { logo } from "./picker.js";
@@ -10,6 +10,12 @@ const SPINNER = "mods/workspace-chrome/spinner.svg";
 const CHECK = "mods/workspace-chrome/circle-check.svg";
 const CLOCK = "mods/workspace-chrome/clock.svg";
 const WIDTH = 440;
+// After a drove tab shows, its splits take the sizes of the last drove tab the person resized.
+const SYNC_MS = 3000;
+const RESIZE_GAP_MS = 350;
+const CELL_PX = 8;
+
+const shownTab = () => spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
 const HISTORY = 4;
 
 const STEP_TEXT = {
@@ -312,6 +318,60 @@ export class RunPanel {
         .when(task.state === "needs", (el) => el.child(this.needsBody(run, task))));
   }
 
+  // Only a panel on screen gets a size, so the drove panel in the shown tab is this one.
+  // Right after its tab shows, it takes the stored sizes; later changes are the person's, and become the stored sizes.
+  syncSplits(run, cx) {
+    const tab = shownTab();
+    const panelPanes = [run.panel, ...(run.slots ?? []).map((s) => s.panel)].filter(Boolean);
+    const panel = panes().find((p) => p.tab === tab && panelPanes.includes(p.pane));
+    if (!panel || !this.width) {
+      this.syncTab = null;
+      return;
+    }
+
+    const slot = (run.slots ?? []).find((s) => s.tab === tab);
+    const author = slot?.author ?? run.author;
+    const authorPane = panes().find((p) => p.tab === tab && p.terminal === author);
+    const cols = terminals().find((x) => x.address === author)?.cols ?? null;
+    const now = Date.now();
+
+    if (this.syncTab !== tab) {
+      this.syncTab = tab;
+      this.syncUntil = now + SYNC_MS;
+      this.baseline = null;
+    }
+
+    const target = { panel: run.layout?.panel ?? WIDTH, cols: run.layout?.cols ?? null };
+    const panelOff = Math.round(target.panel - this.width);
+    const colsOff = target.cols && cols ? target.cols - cols : 0;
+
+    if (now < this.syncUntil) {
+      if (now - (this.resizedAt ?? 0) < RESIZE_GAP_MS) return;
+
+      let step = null;
+      if (Math.abs(panelOff) > 4) step = { pane: panel.pane, direction: panelOff > 0 ? "right" : "left", px: Math.abs(panelOff) };
+      else if (authorPane && Math.abs(colsOff) > 1) step = { pane: authorPane.pane, direction: colsOff > 0 ? "right" : "left", px: Math.abs(colsOff) * CELL_PX };
+      if (!step) return;
+
+      this.resizedAt = now;
+      cx.spawn(async () => herdrRun("pane.resize", step));
+      return;
+    }
+
+    // A tab that cannot take the stored sizes keeps its own; only a later change is the person's.
+    const current = { panel: Math.round(this.width), cols };
+    if (!this.baseline) {
+      this.baseline = current;
+      return;
+    }
+
+    const moved = Math.abs(current.panel - this.baseline.panel) > 4 || current.cols !== this.baseline.cols;
+    if (!moved) return;
+
+    this.baseline = current;
+    updateRun(run.id, { layout: current });
+  }
+
   render(cx) {
     const t = theme();
     const run = runById(this.id);
@@ -320,19 +380,14 @@ export class RunPanel {
       return v_flex().size_full().p(16).bg(t.surface).text_color(t.muted).text_size(13).child("This drove is gone.");
     }
 
-    // A new split takes half the tab; shrink it once to the panel width.
-    // The first size can come before the run knows its panel pane, so the size is kept for a later render.
-    const fit = (size) => {
+    const measure = (size, cx) => {
       this.width = size.width;
-      if (this.fitted || !run.panel) return;
-      this.fitted = true;
-      const extra = Math.round(size.width - WIDTH);
-      if (extra > 40) herdrRun("pane.resize", { pane: run.panel, direction: "left", px: extra });
+      this.syncSplits(run, cx);
     };
-    if (this.width) fit({ width: this.width });
+    this.syncSplits(run, cx);
 
     return v_flex().id("run-panel").size_full().min_h(0).bg(t.surface).text_color(t.foreground)
-      .on_size_change(fit)
+      .on_size_change(measure)
       .child(this.header(run))
       .child(v_flex().id("run-tasks").flex_1().min_h(0).overflow_y_scrollbar()
         .children(run.tasks.map((task) => this.row(run, task))));

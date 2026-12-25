@@ -51,7 +51,7 @@
      this.pressed = null;
      this.scroll = ScrollHandle.new();
      try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-@@ -87,8 +120,101 @@
+@@ -87,8 +120,108 @@
      localStorage.setItem("panels", JSON.stringify(this.panels));
    }
  
@@ -81,30 +81,35 @@
 +  droveTab(g, members, t) {
 +    const current = members.find((x) => x.active);
 +    const slot = current && g.slots.find((s) => s.tab === current.id);
-+    const task = slot && slot.k !== 1 ? taskOf(g.run, slot) : null;
++    const task = slot ? taskOf(g.run, slot) : null;
 +    const where = task ? `Task ${task.n}` : null;
 +    const status = statusMark(worst(members), t);
 +
-+    // The arrow is the last 26 px of the tab. Its list opens under the tab, at the tab's left edge.
-+    const press = (e, cx) => {
++    const show = (_e, cx) => {
 +      cx.stop_propagation();
-+      const b = e.bounds;
-+      const onArrow = b && e.local_position && e.local_position.x > b.width - 26;
-+
-+      if (onArrow) {
-+        openOverlay({ mod: "tabs", kind: "popup", width: Math.max(300, b.width), at: { x: b.x, y: b.y + b.height + 4 }, props: { drove: g.run.id } });
-+        return;
-+      }
-+
 +      run("tab.select", { id: g.run.tab });
 +      const panel = panes().find((p) => p.pane === g.run.panel);
 +      if (panel) run("pane.focus", { pane: panel.pane });
 +    };
 +
++    // The list opens under the tab, at its left edge. The tab's bounds come from the pointer moves over it.
++    const list = (e, cx) => {
++      cx.stop_propagation();
++      const b = this.droveBounds?.[g.run.id];
++      const at = b ? { x: b.x, y: b.y + b.height + 4 } : "pointer";
++      openOverlay({ mod: "tabs", kind: "popup", width: Math.max(300, b?.width ?? 0), at, props: { drove: g.run.id } });
++    };
++    const track = (e) => {
++      if (!e.bounds) return;
++      this.droveBounds = { ...this.droveBounds, [g.run.id]: e.bounds };
++    };
++
 +    return h_flex().id(`drove-${g.run.id}`).h(29).pl(10).pr(4).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
 +      .border(1).border_color(current ? t.border : t.chrome).bg(current ? t.raised : t.chrome).text_color(current ? t.foreground : t.muted)
 +      .hover((s) => s.bg(t.hover))
-+      .on_mouse_down("left", press)
++      .on_mouse_move(track)
++      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
++      .on_click(show)
 +      .tooltip(g.title)
 +      .child(svg("mods/review/icons/drove.svg").size(14).flex_none().text_color(t.muted))
 +      .child(div().max_w(200).truncate().child(g.title))
@@ -113,6 +118,8 @@
 +      .when(Boolean(status), (el) => el.child(status))
 +      .child(div().id(`drove-list-${g.run.id}`).size(20).flex().items_center().justify_center().rounded(5)
 +        .hover((s) => s.bg(t.selected))
++        .on_mouse_down("left", list)
++        .on_click((_e, cx) => cx.stop_propagation())
 +        .child(svg(CHEVRON).size(12).text_color(t.dim)));
 +  }
 +
@@ -153,7 +160,7 @@
      const space = spaces().find(p => p.active);
      const shown = space?.tabs ?? [];
      const active = shown.findIndex(tab => tab.active);
-@@ -96,7 +222,7 @@
+@@ -96,7 +229,7 @@
      if (selected !== this.selected || active !== this.selectedIndex) {
        this.selected = selected;
        this.selectedIndex = active;
@@ -162,7 +169,7 @@
      }
      const stop = (_e, cx) => cx.stop_propagation();
      const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-@@ -107,7 +233,7 @@
+@@ -107,7 +240,7 @@
        const name = label(c, lead);
        return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
          // A rename or status dot on this or an earlier tab can push the active one out.
@@ -171,7 +178,7 @@
          .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
          .hover(s => s.bg(t.hover))
          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-@@ -145,8 +271,8 @@
+@@ -145,8 +278,8 @@
        .on_mouse_up("left", () => { this.pressed = null; })
        .on_scroll_wheel(e => this.wheel(e))
        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)

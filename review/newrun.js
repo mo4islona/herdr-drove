@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Textarea, TextareaState, ScrollHandle } from "gpui-base";
 import { theme, props, closeOverlay, exec, readTextFile, pickFiles } from "herdr";
 import { reviewers, defaultReviewer, reviewerArgv } from "./jobs.js";
-import { PRESETS, ORCHESTRATOR, DEFAULT_PARALLEL, makeRun, addRun, updateRun, draftOf, saveDraft, dropDraft } from "./run.js";
+import { PRESETS, ORCHESTRATOR, DEFAULT_PARALLEL, makeRun, addRun, updateRun, draftOf, saveDraft, dropDraft, planTitle } from "./run.js";
 import { openRunPanel, openTab } from "./start.js";
 import { Launch } from "./launch.js";
 import { agentSelect, sameOption, optionText } from "./picker.js";
@@ -271,6 +271,7 @@ export class NewRun {
 
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
+      title: planTitle(this.draft().planBody, this.draft().planName),
       plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });

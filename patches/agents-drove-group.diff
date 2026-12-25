@@ -38,7 +38,7 @@
 +
 +    const done = r.tasks.filter((t) => t.state === "approved" || t.state === "skipped").length;
 +    const needs = r.tasks.some((t) => t.state === "needs");
-+    groups.push({ id: `run-${r.id}`, label: `Drove · ${r.tabName}`, count: `${done}/${r.tasks.length}`, status: needs ? "blocked" : null, members, roles, show: () => showDrove(r) });
++    groups.push({ id: `run-${r.id}`, label: r.title ?? `Drove · ${r.tabName}`, count: `${done}/${r.tasks.length}`, status: needs ? "blocked" : null, members, roles, show: () => showDrove(r) });
 +  }
 +  return groups;
 +}

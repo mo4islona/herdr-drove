@@ -49,14 +49,14 @@ and the rest.
 
 ### Sidebar group (optional)
 
-`patches/agents-drove-group.diff` adds a "Drove · <tab>" group to an `agents` sidebar mod. It lists
+`patches/agents-drove-group.diff` adds a group named after each drove to an `agents` sidebar mod. It lists
 each slot's author and the reviewers of its tasks, with a done/total count. The drove state is in
 shared state (`review.runs`), so the patch reads only that.
 
 ### Tab group (optional)
 
 `patches/tabs-drove-group.diff` shows the tabs of each drove as one tab in a `tabs` mod:
-"Drove · done/total", with the task of the active tab and the status of all its tabs. A click opens the main tab
+the drove title and done/total, with the task of the active tab and the status of all its tabs. A click opens the main tab
 with the panel. Its arrow lists the tasks in work, each with the status of its tab.
 
 ## Configuration

@@ -145,7 +145,8 @@ export async function openRunPanel(id, authorTerminal) {
 
   const props = JSON.stringify({ view: "run", id });
   const out = await herdrDo(["pane.split", "--pane", author.pane, "--direction", "right", "--mod", "review", "--props", props]);
-  run("pane.swap", { pane: out.pane, direction: "left" });
+  // A swap by direction works only in the shown tab; a slot tab opens in the background.
+  run("pane.swap", { pane: out.pane, target: author.pane });
   run("pane.rename", { pane: out.pane, name: "Drove" });
   return out.pane;
 }

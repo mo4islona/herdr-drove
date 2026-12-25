@@ -143,7 +143,7 @@ export class RunPanel {
 
     return v_flex().gap(10).px(16).pt(14).pb(12).border_b(1).border_color(t.border)
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().truncate().text_size(15).font_semibold().child(`Drove · ${run.tabName}`))
+        .child(div().flex_1().truncate().text_size(15).font_semibold().child(run.title ?? `Drove · ${run.tabName}`))
         .when(canPause, (el) => el.child(run.status === "paused"
           ? iconButton(`rp-pause-${run.id}`, "play", "Resume", togglePause)
           : iconButton(`rp-pause-${run.id}`, "pause", "Pause", togglePause)))

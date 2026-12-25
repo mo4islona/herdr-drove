@@ -1,7 +1,7 @@
 import { shared, setShared, exec, readTextFile, notify, run as herdrRun, panes } from "herdr";
 import { DIR, template, reviewerArgv, reviewers } from "./jobs.js";
 import { isLive, statusOf, turnAfterSend, turnOf } from "./state.js";
-import { sendText, splitPane, openTab } from "./start.js";
+import { sendText, splitPane, openTab, openRunPanel } from "./start.js";
 
 /** The review settings of each task effort. `block`: the finding severities that keep a task from approval. */
 export const PRESETS = {
@@ -122,6 +122,13 @@ export async function runSplit(tab) {
   } catch (e) {
     if (draftOf(tab)) saveDraft(tab, { status: "error", error: String(e?.message ?? e) });
   }
+}
+
+/** The name of a drove: the plan's first heading, else its file name. */
+export function planTitle(text, name) {
+  const heading = (text ?? "").match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+  if (heading) return heading;
+  return name ? name.split("/").pop().replace(/\.\w+$/, "").replace(/[-_]+/g, " ") : null;
 }
 
 /** Splits a plan into tasks with a suggested effort each. */
@@ -804,7 +811,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
+export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -819,6 +826,7 @@ export function makeRun({ source, author, authorAgent, reviewer, orchestrator = 
     authorAgent,
     reviewer,
     orchestrator,
+    title,
     plan,
     base,
     stack: true,
@@ -912,7 +920,9 @@ async function ensureSlot(run, k, again = false) {
   if (slot.tab) herdrRun("tab.close", { id: slot.tab });
   const argv = await slotArgv(run, slot);
   const { tab, terminal } = await openTab(run.space, `Drove · slot ${k}`, slot.cwd, argv);
-  const fresh = { ...slot, tab, author: terminal, v: SLOT_VERSION };
+  // Each slot tab shows the Drove panel too, so the person sees the whole drove from any slot.
+  const panel = await openRunPanel(run.id, terminal).catch(() => null);
+  const fresh = { ...slot, tab, author: terminal, panel, v: SLOT_VERSION };
   updateRun(run.id, (r) => ({ slots: slotsOf(r).map((s) => (s.k === k ? fresh : s)) }));
 
   await waitReady(run, fresh);

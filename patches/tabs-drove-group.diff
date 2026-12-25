@@ -9,7 +9,7 @@
  
  function find(node, id) {
    if (node?.id === id) return node;
-@@ -27,8 +27,40 @@
+@@ -27,8 +27,41 @@
    return (tab.name === prog || !tab.named) && telling ? live : base;
  }
  
@@ -42,7 +42,8 @@
 +  return null;
 +}
 +
-+const slotName = (slot) => (slot.k === 1 ? "Main" : `Slot ${slot.k}`);
++// The task in work in a slot, if any.
++const taskOf = (r, slot) => r.tasks.find((x) => (x.slot ?? 1) === slot.k && (x.state === "active" || x.state === "needs"));
 +
  export default class Tabs extends View {
    init() {
@@ -50,7 +51,7 @@
      this.pressed = null;
      this.scroll = ScrollHandle.new();
      try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-@@ -87,8 +119,87 @@
+@@ -87,8 +120,94 @@
      localStorage.setItem("panels", JSON.stringify(this.panels));
    }
  
@@ -80,7 +81,8 @@
 +  droveTab(g, members, t) {
 +    const current = members.find((x) => x.active);
 +    const slot = current && g.slots.find((s) => s.tab === current.id);
-+    const where = slot && slot.k !== 1 ? slotName(slot) : null;
++    const task = slot && slot.k !== 1 ? taskOf(g.run, slot) : null;
++    const where = task ? `Task ${task.n}` : null;
 +    const status = statusMark(worst(members), t);
 +
 +    const show = (_e, cx) => {
@@ -107,7 +109,7 @@
 +        .child(svg(CHEVRON).size(12).text_color(t.dim)));
 +  }
 +
-+  // The popup of a drove tab: one row per slot, with its status and its task in work.
++  // The popup of a drove tab: one row per task in work, with the status of its tab. Free slots do not show.
 +  droveMenu(t) {
 +    const g = droveGroups().find((x) => x.run.id === props().drove);
 +    const tabs = spaces().flatMap((s) => s.tabs);
@@ -116,20 +118,26 @@
 +      closeOverlay(props().overlay);
 +    };
 +
-+    const rows = (g?.slots ?? []).map((slot) => {
++    const busy = (g?.slots ?? [])
++      .map((slot) => ({ slot, task: taskOf(g.run, slot) }))
++      .filter((x) => x.task)
++      .sort((a, b) => a.task.n - b.task.n);
++
++    const rows = busy.map(({ slot, task }) => {
 +      const tab = tabs.find((x) => x.id === slot.tab);
-+      const task = g.run.tasks.find((x) => (x.slot ?? 1) === slot.k && (x.state === "active" || x.state === "needs"));
 +      const status = statusMark(tab?.status, t);
 +
-+      return h_flex().id(`drove-slot-${slot.k}`).h(32).px(10).gap(10).items_center().rounded(7).cursor_pointer()
++      return h_flex().id(`drove-task-${task.n}`).h(32).px(10).gap(10).items_center().rounded(7).cursor_pointer()
 +        .bg(tab?.active ? t.selected : t.popover).hover((s) => s.bg(t.hover))
 +        .on_click(() => pick(slot.tab))
-+        .child(div().w(52).flex_none().text_size(12.8).text_color(t.foreground).child(slotName(slot)))
-+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(task ? `Task ${task.n} · ${task.title}` : "Free"))
++        .child(div().w(52).flex_none().text_size(12.8).text_color(t.foreground).child(`Task ${task.n}`))
++        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(task.title))
 +        .when(Boolean(status), (el) => el.child(status));
 +    });
 +
-+    return v_flex().size_full().p(4).bg(t.popover).text_color(t.foreground).children(rows);
++    return v_flex().size_full().p(4).bg(t.popover).text_color(t.foreground)
++      .children(rows)
++      .when(rows.length === 0, (el) => el.child(div().px(10).py(8).text_size(12.5).text_color(t.muted).child("No task in work")));
 +  }
 +
    render() {
@@ -138,7 +146,7 @@
      const space = spaces().find(p => p.active);
      const shown = space?.tabs ?? [];
      const active = shown.findIndex(tab => tab.active);
-@@ -96,7 +207,7 @@
+@@ -96,7 +215,7 @@
      if (selected !== this.selected || active !== this.selectedIndex) {
        this.selected = selected;
        this.selectedIndex = active;
@@ -147,7 +155,7 @@
      }
      const stop = (_e, cx) => cx.stop_propagation();
      const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-@@ -107,7 +218,7 @@
+@@ -107,7 +226,7 @@
        const name = label(c, lead);
        return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
          // A rename or status dot on this or an earlier tab can push the active one out.
@@ -156,7 +164,7 @@
          .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
          .hover(s => s.bg(t.hover))
          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-@@ -145,8 +256,8 @@
+@@ -145,8 +264,8 @@
        .on_mouse_up("left", () => { this.pressed = null; })
        .on_scroll_wheel(e => this.wheel(e))
        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)

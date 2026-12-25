@@ -1,6 +1,6 @@
 --- a/mods/agents/main.js
 +++ b/mods/agents/main.js
-@@ -66,6 +66,45 @@
+@@ -66,6 +66,53 @@
  const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
  const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
  const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
@@ -29,11 +29,19 @@
 +      roles.set(address, role);
 +    };
 +
++    // One row per task in work: its author, then its reviewer.
 +    const open = (t) => t.state === "active" || t.state === "needs";
-+    for (const s of r.slots ?? [{ k: 1, author: r.author }]) {
-+      const task = r.tasks.find((t) => open(t) && (t.slot ?? 1) === s.k);
-+      add(s.author, task ? `Task ${task.n}` : "Free");
-+      for (const t of r.tasks.filter((t) => t.reviewer && (t.slot ?? 1) === s.k)) add(t.reviewer, `Review · task ${t.n}`);
++    const slots = r.slots ?? [{ k: 1, author: r.author }];
++    for (const t of r.tasks.filter(open).sort((x, y) => x.n - y.n)) {
++      const slot = slots.find((s) => s.k === (t.slot ?? 1));
++      if (slot) add(slot.author, `Task ${t.n}`);
++      if (t.reviewer) add(t.reviewer, `Review · task ${t.n}`);
++    }
++
++    // Free authors and the reviewers of finished tasks show nowhere: a role without a row keeps them out of the other groups.
++    const quiet = [...slots.map((s) => s.author), ...r.tasks.map((t) => t.reviewer)];
++    for (const address of quiet) {
++      if (address && byAddress.has(address) && !roles.has(address)) roles.set(address, null);
 +    }
 +    if (members.length === 0) continue;
 +
@@ -46,7 +54,7 @@
  
  function duration(ms) {
    const m = Math.floor(ms / 60000);
-@@ -235,6 +274,12 @@
+@@ -235,6 +282,12 @@
      // it, it gets no row of its own, unless it's pinned.
      const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
      list = list.filter((a) => a.pinned || !nested.has(a.address));
@@ -59,7 +67,7 @@
      const tabCounts = new Map();
      for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
      const byPriority = sort.id === "priority";
-@@ -246,7 +291,7 @@
+@@ -246,7 +299,7 @@
      const pinned = list.filter((a) => a.pinned);
      const rest = list.filter((a) => !a.pinned);
      list = [...pinned, ...rest];
@@ -68,7 +76,7 @@
  
      const withKids = (a, i) => {
        const subs = collapsed ? [] : this.tree(all, a.address);
-@@ -343,8 +388,9 @@
+@@ -343,8 +396,9 @@
          .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
        // Under a space header the space goes without saying; an automatic tab number says nothing.
        // Without a space header above (priority, pinned) the row names its space.
@@ -80,7 +88,7 @@
        return h_flex()
          .id(`ag-${a.address}`)
          .px(8)
-@@ -381,6 +427,7 @@
+@@ -381,6 +435,7 @@
      // Groups in list order: spaces (grouped) or priority sections. Agents of a
      // space are next to each other in agents(), so neighbours make a group.
      const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
@@ -88,7 +96,7 @@
      for (const a of rest) {
        const r = rankOf(a) || RANK.idle;
        const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-@@ -408,15 +455,22 @@
+@@ -408,15 +463,22 @@
            open ? this.folded.add(g.id) : this.folded.delete(g.id);
            cx.notify();
          })

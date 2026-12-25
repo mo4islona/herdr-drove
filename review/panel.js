@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminals } from "herdr";
+import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
 import { logo } from "./picker.js";
@@ -13,7 +13,8 @@ const WIDTH = 440;
 // After a drove tab shows, its splits take the sizes of the last drove tab the person resized.
 const SYNC_MS = 3000;
 const RESIZE_GAP_MS = 350;
-const CELL_PX = 8;
+// Pixels per column, until a resize measures it.
+const CELL_PX = 6.5;
 
 const shownTab = () => spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
 const HISTORY = 4;
@@ -333,29 +334,50 @@ export class RunPanel {
     const slot = (run.slots ?? []).find((s) => s.tab === tab);
     const author = slot?.author ?? run.author;
     const authorPane = panes().find((p) => p.tab === tab && p.terminal === author);
-    const cols = terminals().find((x) => x.address === author)?.cols ?? null;
+    const rightPane = panes().find((p) => p.tab === tab && p.terminal && p.terminal !== author);
+    // A row has one cell per column; terminals() gives no width.
+    const cols = terminalRows(author, 0, 1)?.rows?.[0]?.cells?.length ?? null;
     const now = Date.now();
 
     if (this.syncTab !== tab) {
       this.syncTab = tab;
       this.syncUntil = now + SYNC_MS;
       this.baseline = null;
+      cx.timer.after(SYNC_MS + 50, (cx) => cx.notify());
     }
 
     const target = { panel: run.layout?.panel ?? WIDTH, cols: run.layout?.cols ?? null };
     const panelOff = Math.round(target.panel - this.width);
     const colsOff = target.cols && cols ? target.cols - cols : 0;
 
+    // The last author step and its effect give the pixels per column.
+    const last = this.lastStep;
+    if (last && cols && cols !== last.cols) {
+      this.cellPx = last.px / Math.abs(cols - last.cols);
+      this.lastStep = null;
+    }
+
     if (now < this.syncUntil) {
       if (now - (this.resizedAt ?? 0) < RESIZE_GAP_MS) return;
 
+      // pane.resize moves the named border outward, so the pane grows. A pane shrinks when its neighbor grows.
       let step = null;
-      if (Math.abs(panelOff) > 4) step = { pane: panel.pane, direction: panelOff > 0 ? "right" : "left", px: Math.abs(panelOff) };
-      else if (authorPane && Math.abs(colsOff) > 1) step = { pane: authorPane.pane, direction: colsOff > 0 ? "right" : "left", px: Math.abs(colsOff) * CELL_PX };
+      if (Math.abs(panelOff) > 4) {
+        const px = Math.abs(panelOff);
+        if (panelOff > 0) step = { pane: panel.pane, direction: "right", px };
+        else if (authorPane) step = { pane: authorPane.pane, direction: "left", px };
+      } else if (authorPane && Math.abs(colsOff) > 1) {
+        const px = Math.max(1, Math.round(Math.abs(colsOff) * (this.cellPx ?? CELL_PX)));
+        if (colsOff > 0) step = { pane: authorPane.pane, direction: "right", px };
+        else if (rightPane) step = { pane: rightPane.pane, direction: "left", px };
+        if (step) this.lastStep = { cols, px };
+      }
       if (!step) return;
 
       this.resizedAt = now;
       cx.spawn(async () => herdrRun("pane.resize", step));
+      // A resize of the author pane does not change the panel's size, so nothing else draws it again.
+      cx.timer.after(RESIZE_GAP_MS + 50, (cx) => cx.notify());
       return;
     }
 

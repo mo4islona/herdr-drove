@@ -545,7 +545,9 @@ export async function tickTask(run, n) {
   }
 
   // The agent finished its turn and wrote no file.
-  const stopped = statusOf(wait.terminal) !== "working" && turnOf(wait.terminal) > wait.turn;
+  // "blocked" is an agent at a permission prompt: it goes on after the answer, so it has not stopped.
+  const finished = ["idle", "done"].includes(statusOf(wait.terminal));
+  const stopped = finished && turnOf(wait.terminal) > wait.turn;
   const late = Date.now() - wait.since > STALL_GRACE_MS;
   if (!isLive(wait.terminal)) needYou(run, task, "closed", "An agent of this task closed.");
   else if (stopped && late && !(await backgroundWork(wait.terminal))) needYou(run, task, "stalled", `The agent stopped and did not write ${wait.file}.`);

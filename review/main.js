@@ -9,6 +9,7 @@ import { reReview, sendText, openRunPanel } from "./start.js";
 import { runs, runById, tickTask, schedule, failTask, openTasks, updateRun, drafts, draftOf, runSplit } from "./run.js";
 import { RunPanel } from "./panel.js";
 import { NewRun } from "./newrun.js";
+import { Reviews } from "./reviews.js";
 
 const NOTES = {
   ready: (job) => ({
@@ -375,7 +376,7 @@ class Button {
   }
 }
 
-const VIEWS = { launch: Launch, result: Result, run: RunPanel, newrun: NewRun };
+const VIEWS = { launch: Launch, result: Result, run: RunPanel, newrun: NewRun, reviews: Reviews };
 
 export default class Review extends View {
   init(_props, cx) {

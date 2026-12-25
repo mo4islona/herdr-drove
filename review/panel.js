@@ -1,13 +1,14 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, run as herdrRun, exec, notify } from "herdr";
-import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, parallelOf, PRESETS, ORCHESTRATOR } from "./run.js";
+import { theme, props, run as herdrRun, exec, notify, openOverlay } from "herdr";
+import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
 import { logo } from "./picker.js";
 import { button } from "./ui.js";
 
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const CHECK = "mods/workspace-chrome/circle-check.svg";
+const CLOCK = "mods/workspace-chrome/clock.svg";
 const WIDTH = 440;
 const HISTORY = 4;
 
@@ -39,6 +40,14 @@ function elapsed(ms) {
   const minutes = Math.floor(ms / 60000);
   if (minutes < 60) return `${minutes} min`;
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function iconButton(id, icon, tip, action) {
+  const t = theme();
+  return div().id(id).size(32).flex_none().flex().items_center().justify_center().rounded(8)
+    .border_1().border_color(t.input).bg(t.raised).cursor_pointer().hover((s) => s.opacity(0.88))
+    .tooltip(tip).on_click(action)
+    .child(svg(`mods/review/icons/${icon}.svg`).size(15).text_color(t.foreground));
 }
 
 function link(id, text, action) {
@@ -126,8 +135,10 @@ export class RunPanel {
     return v_flex().gap(10).px(16).pt(14).pb(12).border_b(1).border_color(t.border)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().truncate().text_size(15).font_semibold().child(`Drove · ${run.tabName}`))
-        .when(canPause, (el) => el.child(button(`rp-pause-${run.id}`, run.status === "paused" ? "Resume" : "Pause", {}, togglePause)))
-        .when(canPause, (el) => el.child(button(`rp-stop-${run.id}`, "Stop", {}, () => updateRun(run.id, { status: "stopped" }))))
+        .when(canPause, (el) => el.child(run.status === "paused"
+          ? iconButton(`rp-pause-${run.id}`, "play", "Resume", togglePause)
+          : iconButton(`rp-pause-${run.id}`, "pause", "Pause", togglePause)))
+        .when(canPause, (el) => el.child(iconButton(`rp-stop-${run.id}`, "stop", "Stop", () => updateRun(run.id, { status: "stopped" }))))
         .when(!canPause, (el) => el.child(button(`rp-close-${run.id}`, "Close the drove", {}, close))))
       .child(v_flex().gap(3).text_size(13)
         .child(agent("Orchestrator", logo({ icon: "icons/claude.svg" }, 14), ORCHESTRATOR.label))
@@ -142,25 +153,40 @@ export class RunPanel {
         .child(div().ml_auto().flex_none().child([status, elapsed((run.finished ?? Date.now()) - run.created)].filter(Boolean).join(" · "))));
   }
 
-  icon(task) {
+  // A queued task waits when the task it builds on is not finished yet.
+  waits(run, task) {
+    const dep = run.tasks.find((x) => x.n === task.after);
+    if (task.state !== "queued" || !dep) return null;
+
+    const finished = dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
+    return finished ? null : dep;
+  }
+
+  icon(run, task) {
     const t = theme();
     if (task.state === "active") return svg(SPINNER).size(16).text_color(WORKING).spin(900);
     if (task.state === "approved") return svg(CHECK).size(16).text_color(APPROVED);
     if (task.state === "needs") return div().size(16).rounded(8).bg(t.blocked).flex().items_center().justify_center()
       .text_size(11).font_semibold().text_color(t.background).child("!");
+    if (this.waits(run, task)) return svg(CLOCK).size(16).text_color(t.dim);
     return div().size(14).m(1).rounded(7).border_1().border_color(t.dim);
   }
 
   // The links that help with the task in work: its PR, its agents and the last review.
   links(run, task) {
-    const review = fileOf(run, task, `r${task.round}.md`);
+    // The review of the current round has no file while the reviewer writes it.
+    const shown = task.step === "review" ? task.round - 1 : task.round;
+    const openReview = () => openOverlay({
+      mod: "review", kind: "dialog", width: 820, height: 760,
+      props: { view: "reviews", id: run.id, n: task.n, round: shown },
+    });
     const reviewerLive = Boolean(task.reviewer) && isLive(task.reviewer);
 
     return h_flex().gap(14).flex_wrap()
       .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)))
       .when(task.state === "active" || task.state === "needs", (el) => el.child(link(`au-${task.n}`, "Author", () => this.showAgent(slotOf(run, task).author, slotOf(run, task).tab)).tooltip("Show the author pane")))
       .when(reviewerLive, (el) => el.child(link(`rv-${task.n}`, "Reviewer", () => this.showAgent(task.reviewer, run.tab)).tooltip("Show the reviewer pane")))
-      .when(task.round > 0, (el) => el.child(link(`rf-${task.n}`, `Review ${task.round}`, () => exec("open", ["-t", review])).tooltip("Open the review file")));
+      .when(shown > 0, (el) => el.child(link(`rf-${task.n}`, shown > 1 ? `${shown} reviews` : "Review", openReview)));
   }
 
   history(task, count = HISTORY) {
@@ -205,7 +231,9 @@ export class RunPanel {
     const open = task.state === "active" || task.state === "needs";
     const rounds = task.state === "approved" ? `${task.round} of ${task.maxRounds} rounds` : `up to ${task.maxRounds} rounds`;
     const facts = [`${PRESETS[task.effort].label} review`, rounds];
-    if (task.after) facts.push(`after task ${task.after}`);
+    const dep = this.waits(run, task);
+    if (dep) facts.push(`waits for task ${dep.n}`);
+    else if (task.after) facts.push(`builds on task ${task.after}`);
     if (task.base) facts.push(`from ${task.base}`);
 
     return v_flex().gap(8).text_size(12.5)
@@ -233,10 +261,6 @@ export class RunPanel {
         .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)));
     }
     if (task.state === "skipped") return div().flex_none().text_size(12).text_color(t.dim).child("Skipped");
-    if (task.state === "queued") {
-      const after = parallelOf(run) > 1 && task.after ? `after ${task.after} · ` : "";
-      return div().flex_none().text_size(12).text_color(t.dim).child(after.replace(/ · $/, ""));
-    }
     return div();
   }
 
@@ -250,11 +274,11 @@ export class RunPanel {
 
     return h_flex().id(`task-${task.n}`).gap(10).px(16).py(open || shown ? 12 : 8).items_start()
       .border_b(1).border_color(t.border).bg(background)
-      .child(div().pt(1).flex_none().child(this.icon(task)))
+      .child(h_flex().h(20).flex_none().items_center().child(this.icon(run, task)))
       .child(v_flex().flex_1().min_w(0).gap(8)
         .child(h_flex().id(`th-${task.n}`).gap(10).items_center().min_w(0).cursor_pointer()
           .on_click((_e, cx) => this.toggle(task, cx))
-          .child(div().flex_1().min_w(0).text_size(13.5).text_color(titleColor)
+          .child(div().flex_1().min_w(0).text_size(13.5).line_height("20px").text_color(titleColor)
             .when(!shown, (el) => el.truncate().tooltip(task.title))
             .when(open || shown, (el) => el.font_medium())
             .child(`${task.n}. ${task.title}`))

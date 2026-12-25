@@ -21,7 +21,7 @@ export function label(text) {
 export function segmented(id, options, current, pick) {
   const t = theme();
 
-  return h_flex().id(id).p(2).gap(2).rounded(8).bg(t.background).border_1().border_color(t.input).flex_none().self_start()
+  return h_flex().id(id).p(2).gap(2).rounded(8).bg(t.background).border_1().border_color(t.input).flex_none()
     .children(options.map(([value, text]) => {
       const active = value === current;
       return div().id(`${id}-${value}`).h(28).px(11).flex().items_center().rounded(6).text_size(12.5).cursor_pointer()

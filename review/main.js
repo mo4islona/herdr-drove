@@ -307,8 +307,7 @@ class Button {
   fitBlock(text, cx) {
     if (checking()) return;
 
-    const estimate = 16 + 14 + 5 + text.length * 6.9 + 10;
-    const px = Math.ceil(estimate / 10) * 10;
+    const px = Math.ceil(16 + 14 + 5 + textWidth(text) + 10 + 4);
     if (px === this.blockPx) return;
 
     this.blockPx = px;
@@ -414,4 +413,19 @@ function blockId(node, mod) {
     if (id) return id;
   }
   return node.root ? blockId(node.root, mod) : null;
+}
+
+// Approximate widths of the 12 px UI font, by class of character.
+const NARROW = new Set("iljtfrI.,:;'!|· ()");
+const WIDE = new Set("mwMW");
+
+function textWidth(text) {
+  let width = 0;
+  for (const c of text) {
+    if (NARROW.has(c)) width += 3.4;
+    else if (WIDE.has(c)) width += 9.2;
+    else if (c >= "A" && c <= "Z") width += 7.6;
+    else width += 6.4;
+  }
+  return width;
 }

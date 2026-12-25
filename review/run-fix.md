@@ -2,6 +2,8 @@ The reviewer reviewed pull request #{{pr}} (branch `{{branch}}`). The review is 
 
 Answer these findings: {{ids}}. {{note}}
 
+{{optional}}
+
 - Fix each finding that is real.
 - Reject a finding only when it is wrong. Give a reason that the reviewer can check in the code.
 - Do not change code that no finding asks for.

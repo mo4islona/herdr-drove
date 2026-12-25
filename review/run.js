@@ -247,13 +247,25 @@ async function openTaskReviewer(run, task) {
   return splitPane(author, "right", `Review · task ${task.n}`, reviewerArgvFor(run, task));
 }
 
+// The author also answers the open findings that do not block, so no finding stays without an answer.
+// A finding that the arbiter dropped is not sent again.
 async function startFix(run, task, ids, note = "", who = "The person") {
   const reply = fileOf(run, task, `r${task.round}-reply.json`);
+  const fresh = runById(run.id)?.tasks.find((t) => t.n === task.n) ?? task;
+  const review = await readJson(fileOf(run, task, `r${task.round}.json`), run.machine);
+  const dropped = new Set((fresh.decision?.rulings ?? []).filter((r) => r.ruling === "author").map((r) => r.id));
+  const optional = (review?.findings ?? [])
+    .filter((f) => (f.status === "new" || f.status === "kept") && !ids.includes(f.id) && !dropped.has(f.id))
+    .map((f) => f.id);
+  const optionalText = optional.length
+    ? `These findings do not block the task: ${optional.join(", ")}. Fix each one when the fix is small. Otherwise reject it with a reason. Answer them in the same JSON.`
+    : "";
+
   const text = await template("run-fix", {
     ...prVars(task), n: String(task.n), review: fileOf(run, task, `r${task.round}.md`),
-    ids: ids.join(", "), note: note ? `${who} decided: ${note}` : "", reply,
+    ids: ids.join(", "), optional: optionalText, note: note ? `${who} decided: ${note}` : "", reply,
   });
-  updateTask(run.id, task.n, { step: "fix" });
+  updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional] } });
   queue(run, task, authorOf(run, task), text, reply);
 }
 
@@ -326,7 +338,10 @@ async function decide(run, task) {
   }, run.cwd);
 
   const blocking = out.blocking ?? [];
-  const dispute = [...new Set([...(out.disputed ?? []), ...disputed(review, reply)])];
+  // A rejected finding that does not block needs no ruling: it cannot hold up the task.
+  const severity = new Map((review.findings ?? []).map((f) => [f.id, f.severity]));
+  const blocks = (id) => preset.block.includes(severity.get(id));
+  const dispute = [...new Set([...(out.disputed ?? []), ...disputed(review, reply)])].filter(blocks);
   const summary = String(out.summary ?? "");
   updateTask(run.id, task.n, { decision: { ...out, blocking, disputed: dispute, round: task.round } });
   log(run, task, "decision", summary);
@@ -340,7 +355,6 @@ async function decide(run, task) {
     return;
   }
   // A new round for minor findings costs more than it finds: the author fixes them once, with no new review.
-  const severity = new Map((review.findings ?? []).map((f) => [f.id, f.severity]));
   const onlyMinor = blocking.every((id) => MINOR.includes(severity.get(id)));
   if (onlyMinor) {
     updateTask(run.id, task.n, { lastFix: true });

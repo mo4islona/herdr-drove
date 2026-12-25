@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { theme, props, closeOverlay, readTextFile } from "herdr";
-import { runById, fileOf } from "./run.js";
+import { runById, fileOf, PRESETS } from "./run.js";
 import { button } from "./ui.js";
 
 // The reviews of one drove task as one thread per finding: what the reviewer found, what the author answered,
@@ -87,7 +87,8 @@ function link(id, text, action) {
 
 // Each later review lists every earlier finding again. A closed finding that stays closed adds nothing,
 // so the thread keeps only the first report and each change of status.
-function threads(rounds, last, rulings, decisions) {
+// `context`: what the author got in each fix round, and which severities block the task.
+function threads(rounds, last, rulings, decisions, context) {
   const byId = new Map();
 
   for (let r = 1; r <= last; r++) {
@@ -108,6 +109,15 @@ function threads(rounds, last, rulings, decisions) {
       const answer = data.reply.get(f.id);
       if (answer) thread.entries.push({ label: `Author · ${answer.action}`, text: answer.reason ?? "", state: answer.action });
 
+      // A round with a fix and no answer for an open finding: say if the author got it at all.
+      const fixRound = data.reply.size > 0;
+      if (!answer && fixRound && OPEN.has(f.status)) {
+        const sent = context.sent?.[r];
+        const got = sent ? sent.includes(f.id) : context.blocks(f.severity);
+        const why = sent ? "" : `: ${f.severity} does not block a ${context.label} task`;
+        thread.entries.push({ label: "Author", text: got ? "No answer to this finding." : `Not sent to the author${why}.` });
+      }
+
       Object.assign(thread, { title: f.title ?? thread.title, severity: f.severity ?? thread.severity, status: f.status, where: f.where ?? thread.where });
       byId.set(f.id, thread);
     }
@@ -115,6 +125,12 @@ function threads(rounds, last, rulings, decisions) {
 
   for (const ruling of rulings) {
     byId.get(ruling.id)?.entries.push({ label: `Arbiter · ${ruling.ruling} is right`, text: ruling.reason ?? "" });
+  }
+
+  if (context.approved) {
+    for (const thread of byId.values()) {
+      if (OPEN.has(thread.status)) thread.entries.push({ label: "Approved", text: "The task was approved with this finding open." });
+    }
   }
 
   // The person's decisions name their findings, as in "The author is right: F18, F19".
@@ -217,10 +233,13 @@ export class Reviews {
   findings(task, last) {
     const t = theme();
     // A render must stay fast: the threads change only with a new ruling or decision.
-    const key = `${task?.history?.length ?? 0}`;
+    const key = `${task?.history?.length ?? 0}:${task?.state}:${task?.step}`;
     if (this.threadsKey !== key) {
+      const preset = PRESETS[task?.effort] ?? PRESETS.standard;
+      const approved = task?.state === "approved" || task?.step === "verify-wait" || task?.step === "verify";
+      const context = { sent: task?.sent, label: preset.label, blocks: (s) => preset.block.includes(s), approved };
       this.threadsKey = key;
-      this.threads = threads(this.rounds, last, task?.decision?.rulings ?? [], (task?.history ?? []).filter((h) => h.kind === "you"));
+      this.threads = threads(this.rounds, last, task?.decision?.rulings ?? [], (task?.history ?? []).filter((h) => h.kind === "you"), context);
     }
     const { open, closed } = this.threads;
 

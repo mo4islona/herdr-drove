@@ -15,6 +15,8 @@ const SYNC_MS = 3000;
 const RESIZE_GAP_MS = 350;
 // Pixels per column, until a resize measures it.
 const CELL_PX = 6.5;
+// A drag must be stored before the person switches tabs, so a panel on screen checks the splits this often.
+const WATCH_MS = 400;
 
 const shownTab = () => spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
 const HISTORY = 4;
@@ -78,6 +80,9 @@ export class RunPanel {
     this.opened = new Set();
     this.repoUrl = null;
     cx.timer.every(5000, (cx) => cx.notify());
+    cx.timer.every(WATCH_MS, (cx) => {
+      if (this.onScreen()) cx.notify();
+    });
 
     const run = runById(this.id);
     if (!run) return;
@@ -318,6 +323,15 @@ export class RunPanel {
         .when(shown, (el) => el.child(this.details(run, task)))
         .when(task.state === "active", (el) => el.child(this.activeBody(run, task)))
         .when(task.state === "needs", (el) => el.child(this.needsBody(run, task))));
+  }
+
+  onScreen() {
+    const run = runById(this.id);
+    if (!run) return false;
+
+    const tab = shownTab();
+    const panelPanes = [run.panel, ...(run.slots ?? []).map((s) => s.panel)].filter(Boolean);
+    return panes().some((p) => p.tab === tab && panelPanes.includes(p.pane));
   }
 
   // Only a panel on screen gets a size, so the drove panel in the shown tab is this one.

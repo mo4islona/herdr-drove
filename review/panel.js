@@ -202,7 +202,7 @@ export class RunPanel {
       .child(div().flex_1())
       .child(h_flex().gap(2).items_center()
         .when(authorLive, (el) => el.child(agentLink(`au-${task.n}`, run.authorAgent, "Show the author", () => this.showAgent(slot.author, slot.tab))))
-        .when(reviewerLive, (el) => el.child(agentLink(`rv-${task.n}`, run.reviewer.agent, "Show the reviewer", () => this.showAgent(task.reviewer, run.tab)))));
+        .when(reviewerLive, (el) => el.child(agentLink(`rv-${task.n}`, (task.reviewerSwap ?? run.reviewer).agent, "Show the reviewer", () => this.showAgent(task.reviewer, run.tab)))));
   }
 
   history(task, count = HISTORY) {
@@ -231,7 +231,14 @@ export class RunPanel {
 
   needsBody(run, task) {
     const t = theme();
-    const actions = NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
+    const reviewer = task.reviewerSwap ?? run.reviewer;
+    const actions = task.needs?.reason === "reviewer"
+      ? [
+        ["new-reviewer", `New ${reviewer.agent.name} reviewer`, true],
+        ...(reviewer.agent.key === "claude" ? [] : [["claude-reviewer", "Review with Claude"]]),
+        ["skip", "Skip"],
+      ]
+      : NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
 
     return v_flex().gap(8)
       .child(div().text_size(12.5).text_color(t.foreground).child(task.needs?.summary ?? ""))

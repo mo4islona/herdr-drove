@@ -1,5 +1,5 @@
 import { shared, setShared, exec, readTextFile, notify, run as herdrRun, panes } from "herdr";
-import { DIR, template, reviewerArgv } from "./jobs.js";
+import { DIR, template, reviewerArgv, reviewers } from "./jobs.js";
 import { isLive, statusOf, turnAfterSend, turnOf } from "./state.js";
 import { sendText, splitPane, openTab } from "./start.js";
 
@@ -170,8 +170,9 @@ async function newSession(terminal, command) {
   await exec("sleep", ["3"]);
 }
 
+// `task.reviewerSwap`: a reviewer that the person chose for this task only.
 function reviewerArgvFor(run, task) {
-  const r = run.reviewer;
+  const r = task.reviewerSwap ?? run.reviewer;
   const efforts = r.efforts ?? [];
   const wanted = PRESETS[task.effort].effort;
   const effort = efforts.includes(wanted) ? wanted : (efforts.includes("high") ? "high" : efforts.at(-1));
@@ -257,27 +258,48 @@ async function startTask(run, task, slot = slotOf(run, task)) {
   queue(run, { ...task, state: "active" }, slot.author, text, fileOf(run, task, "write.json"), {}, { reset });
 }
 
-async function startReview(run, task, round) {
+// `renew`: a new reviewer takes over the round. A later round gives it the files of the previous one.
+async function startReview(run, task, round, renew = false) {
   const file = fileOf(run, task, `r${round}.md`);
   const json = fileOf(run, task, `r${round}.json`);
 
-  if (round === 1) {
-    const text = await template("run-review", {
-      ...prVars(task), title: task.title, file, json, block: PRESETS[task.effort].block.join(", "),
+  const text = round === 1
+    ? await template("run-review", { ...prVars(task), title: task.title, file, json, block: PRESETS[task.effort].block.join(", ") })
+    : await template("run-rereview", {
+      ...prVars(task), file, json,
+      previous: fileOf(run, task, `r${round - 1}.json`),
+      reply: fileOf(run, task, `r${round - 1}-reply.json`),
     });
-    const reviewer = await openTaskReviewer(run, task);
-    updateTask(run.id, task.n, { step: "review", round, reviewer });
-    queue(run, task, reviewer, text, json);
+
+  if (round > 1 && !renew) {
+    updateTask(run.id, task.n, { step: "review", round });
+    queue(run, task, task.reviewer, text, json);
     return;
   }
 
-  const text = await template("run-rereview", {
-    ...prVars(task), file, json,
-    previous: fileOf(run, task, `r${round - 1}.json`),
-    reply: fileOf(run, task, `r${round - 1}-reply.json`),
-  });
-  updateTask(run.id, task.n, { step: "review", round });
-  queue(run, task, task.reviewer, text, json);
+  if (renew) closeTerminalPane(task.reviewer);
+  const reviewer = await openTaskReviewer(run, task);
+  updateTask(run.id, task.n, { step: "review", round, reviewer });
+  queue(run, task, reviewer, text, json);
+}
+
+function closeTerminalPane(terminal) {
+  const pane = terminal && panes().find((p) => p.terminal === terminal);
+  if (pane) herdrRun("pane.close", { pane: pane.pane });
+}
+
+// A Claude reviewer for one task, when the drove's reviewer cannot review it.
+async function claudeReviewer(run) {
+  const claude = (await reviewers(run.machine)).find((a) => a.key === "claude");
+  if (!claude) throw new Error("Claude Code is not installed.");
+
+  const model = claude.models.find((m) => m.id === "claude-opus-5-6") ?? claude.models[0];
+  return {
+    agent: { key: claude.key, run: claude.run, icon: claude.icon, tint: claude.tint, name: claude.name },
+    model: model?.id ?? null,
+    label: model?.name ?? claude.name,
+    efforts: model?.efforts ?? [],
+  };
 }
 
 // Each task gets a new reviewer, so it starts with no opinion; the slot's previous one closes.
@@ -607,11 +629,34 @@ export async function tickTask(run, n) {
 
   // The agent finished its turn and wrote no file.
   // "blocked" is an agent at a permission prompt: it goes on after the answer, so it has not stopped.
-  const finished = ["idle", "done"].includes(statusOf(wait.terminal));
+  const status = statusOf(wait.terminal);
+  const finished = ["idle", "done"].includes(status);
   const stopped = finished && turnOf(wait.terminal) > wait.turn;
   const late = Date.now() - wait.since > STALL_GRACE_MS;
-  if (!isLive(wait.terminal)) needYou(run, task, "closed", "An agent of this task closed.");
-  else if (stopped && late && !(await backgroundWork(wait.terminal))) needYou(run, task, "stalled", `The agent stopped and did not write ${wait.file}.`);
+  if (!isLive(wait.terminal)) {
+    needYou(run, task, "closed", "An agent of this task closed.");
+    return;
+  }
+
+  // A refusal shows as "blocked", the same status as a permission prompt, so only the screen tells them apart.
+  const refusal = status === "blocked" && await refused(wait.terminal);
+  if (refusal) {
+    const isReviewer = task.step === "review";
+    needYou(run, task, isReviewer ? "reviewer" : "stalled", `The ${isReviewer ? "reviewer" : "author"} refused the task: ${refusal}`);
+    return;
+  }
+
+  if (stopped && late && !(await backgroundWork(wait.terminal))) needYou(run, task, "stalled", `The agent stopped and did not write ${wait.file}.`);
+}
+
+const REFUSALS = [
+  [/content can.t be shown|take extra care with some cybersecurity/i, "the model provider's safety filter blocked it."],
+  [/usage policy|violat\w* (our|the) (usage )?polic/i, "the model provider's usage policy blocked it."],
+];
+
+async function refused(terminal) {
+  const screen = (await exec("hc", ["read", terminal, "--lines", "30"]).catch(() => null))?.stdout ?? "";
+  return REFUSALS.find(([pattern]) => pattern.test(screen))?.[1] ?? null;
 }
 
 // An agent can end its turn while a background shell runs, such as a long test, and go on when it ends.
@@ -703,6 +748,16 @@ export async function resolve(run, task, action, note = "") {
     updateTask(run.id, task.n, { state: "active", needs: null, verified: true });
     log(run, task, "you", "Merge without a passed test set");
     await approve(runById(run.id), { ...task, verified: true }, task.approval ?? "You approved the merge.");
+    return;
+  }
+
+  // A new reviewer takes the round over: one more of the drove's reviewer, or Claude for this task only.
+  if (action === "new-reviewer" || action === "claude-reviewer") {
+    const swap = action === "claude-reviewer" ? await claudeReviewer(run) : task.reviewerSwap ?? null;
+    updateTask(run.id, task.n, { ...resume, reviewerSwap: swap });
+    const fresh = runById(run.id).tasks.find((t) => t.n === task.n);
+    await startReview(runById(run.id), fresh, fresh.round, true);
+    log(run, task, "you", action === "claude-reviewer" ? `${swap.label} reviews this task` : "A new reviewer takes the round over");
     return;
   }
 

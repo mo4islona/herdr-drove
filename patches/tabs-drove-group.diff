@@ -1,101 +1,144 @@
 --- a/mods/tabs/main.js
 +++ b/mods/tabs/main.js
-@@ -27,6 +27,27 @@
+@@ -1,6 +1,6 @@
+ import { View, div, svg, image } from "gpui-kit";
+-import { h_flex, ScrollHandle } from "gpui-base";
+-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
++import { h_flex, v_flex, ScrollHandle } from "gpui-base";
++import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings } from "herdr";
+ 
+ function find(node, id) {
+   if (node?.id === id) return node;
+@@ -27,8 +27,40 @@
    return (tab.name === prog || !tab.named) && telling ? live : base;
  }
  
-+// Each drove's tabs: the source tab (slot 1, with the panel) and its slot tabs. Shared state of the review mod.
++const CHEVRON = "mods/workspace-chrome/chevron-down.svg";
++const SPINNER = "mods/workspace-chrome/spinner.svg";
++
++// Each drove's tabs, from the review mod's shared state: the main tab (slot 1, with the panel) and the slot tabs.
 +function droveGroups() {
 +  const runs = shared("review.runs") ?? [];
++
 +  return runs.map((r) => {
-+    const panelTab = panes().find((p) => p.pane === r.panel)?.tab;
-+    const tabs = new Set([r.tab, panelTab, ...(r.slots ?? []).map((s) => s.tab)].filter(Boolean));
++    const slots = (r.slots ?? []).filter((s) => s.tab);
++    const tabs = new Set([r.tab, ...slots.map((s) => s.tab)]);
 +    const done = r.tasks.filter((x) => x.state === "approved" || x.state === "skipped").length;
-+    const order = new Map((r.slots ?? []).map((s) => [s.tab, s.k]));
-+    if (panelTab) order.set(panelTab, order.get(panelTab) ?? 0);
-+    return { id: r.id, tabs, order, text: `Drove · ${done}/${r.tasks.length}`, title: r.tabName };
++    return { run: r, slots, tabs, text: `Drove · ${done}/${r.tasks.length}` };
 +  }).filter((g) => g.tabs.size > 1);
 +}
 +
-+// The tab status that needs the person most, for a folded group.
++// The status that needs the person most.
 +function worst(tabs) {
-+  if (tabs.some((c) => c.status === "blocked")) return "blocked";
-+  if (tabs.some((c) => c.status === "working")) return "working";
-+  if (tabs.some((c) => c.status === "done")) return "done";
++  for (const status of ["blocked", "working", "done"]) {
++    if (tabs.some((c) => c.status === status)) return status;
++  }
 +  return null;
 +}
 +
++function statusMark(status, t) {
++  if (status === "working") return svg(SPINNER).size(12).flex_none().text_color(t.working).spin(900);
++  if (status === "blocked" || status === "done") return div().size(6).flex_none().rounded(3).bg(t[status]);
++  return null;
++}
++
++const slotName = (slot) => (slot.k === 1 ? "Main" : `Slot ${slot.k}`);
++
  export default class Tabs extends View {
    init() {
++    if (props()?.drove) return;
      this.pressed = null;
-@@ -34,8 +55,15 @@
+     this.scroll = ScrollHandle.new();
      try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
-     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
-+    try { this.folded = new Set(JSON.parse(localStorage.getItem("folded-droves") ?? "[]")); } catch { this.folded = new Set(); }
-   }
- 
-+  toggleGroup(id) {
-+    if (this.folded.has(id)) this.folded.delete(id);
-+    else this.folded.add(id);
-+    localStorage.setItem("folded-droves", JSON.stringify([...this.folded]));
-+  }
-+
-   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
-   // small events per gesture: a short swipe or one smoothed notch (about
-   // 25 px) switches one tab, a longer swipe keeps going a tab per 60 px, at
-@@ -87,6 +115,50 @@
+@@ -87,8 +119,87 @@
      localStorage.setItem("panels", JSON.stringify(this.panels));
    }
  
-+  // The tabs in order, with each drove's tabs after one group chip. A folded group still shows its active tab.
++  // The tabs in order, with each drove's tabs as one tab where its first tab is.
 +  tabItems(shown, active, item, t) {
 +    const groups = droveGroups();
-+    const groupOf = (c) => groups.find((g) => g.tabs.has(c.id));
 +    const placed = new Set();
 +    const out = [];
 +
 +    shown.forEach((c, i) => {
-+      const g = groupOf(c);
++      const g = groups.find((x) => x.tabs.has(c.id));
 +      if (!g) {
 +        if (c.active) this.activeChild = out.length;
 +        out.push(item(c, i));
 +        return;
 +      }
-+      if (placed.has(g.id)) return;
-+      placed.add(g.id);
++      if (placed.has(g.run.id)) return;
++      placed.add(g.run.id);
 +
-+      const slot = (x) => g.order.get(x.id) ?? Infinity;
-+      const members = shown.map((x, j) => [x, j]).filter(([x]) => g.tabs.has(x.id)).sort(([a], [b]) => slot(a) - slot(b));
-+      const folded = this.folded.has(g.id);
-+      out.push(this.groupChip(g, members.map(([x]) => x), folded, t));
-+      for (const [x, j] of members) {
-+        if (folded && !x.active) continue;
-+        if (x.active) this.activeChild = out.length;
-+        out.push(item(x, j, true));
-+      }
++      const members = shown.filter((x) => g.tabs.has(x.id));
++      if (members.some((x) => x.active)) this.activeChild = out.length;
++      out.push(this.droveTab(g, members, t));
 +    });
 +    return out;
 +  }
 +
-+  groupChip(g, tabs, folded, t) {
-+    const status = folded ? worst(tabs) : null;
++  droveTab(g, members, t) {
++    const current = members.find((x) => x.active);
++    const slot = current && g.slots.find((s) => s.tab === current.id);
++    const where = slot && slot.k !== 1 ? slotName(slot) : null;
++    const status = statusMark(worst(members), t);
 +
-+    return h_flex().id(`drove-${g.id}`).h(22).px(8).gap(6).ml(4).rounded(11).items_center().flex_none().cursor_pointer()
-+      .text_size(12).font_medium().bg(t.selected).text_color(t.foreground)
++    const show = (_e, cx) => {
++      cx.stop_propagation();
++      run("tab.select", { id: g.run.tab });
++      const panel = panes().find((p) => p.pane === g.run.panel);
++      if (panel) run("pane.focus", { pane: panel.pane });
++    };
++    const list = (_e, cx) => {
++      cx.stop_propagation();
++      openOverlay({ mod: "tabs", kind: "popup", width: 280, props: { drove: g.run.id } });
++    };
++
++    return h_flex().id(`drove-${g.run.id}`).h(29).pl(10).pr(4).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
++      .border(1).border_color(current ? t.border : t.chrome).bg(current ? t.raised : t.chrome).text_color(current ? t.foreground : t.muted)
 +      .hover((s) => s.bg(t.hover))
-+      .tooltip(g.title ? `${g.title} · click to ${folded ? "show" : "fold"} its tabs` : `Click to ${folded ? "show" : "fold"} the tabs`)
 +      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-+      .on_click((_e, cx) => { this.toggleGroup(g.id); cx.notify(); })
-+      .child(g.text)
-+      .when(status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
-+      .when(status === "blocked" || status === "done", (el) => el.child(div().size(6).rounded(3).bg(t[status])));
++      .on_click(show)
++      .child(div().child(g.text))
++      .when(Boolean(where), (el) => el.child(div().text_color(t.dim).child(where)))
++      .when(Boolean(status), (el) => el.child(status))
++      .child(div().id(`drove-list-${g.run.id}`).size(20).flex().items_center().justify_center().rounded(5)
++        .hover((s) => s.bg(t.selected)).on_click(list).tooltip("The tabs of this drove")
++        .child(svg(CHEVRON).size(12).text_color(t.dim)));
++  }
++
++  // The popup of a drove tab: one row per slot, with its status and its task in work.
++  droveMenu(t) {
++    const g = droveGroups().find((x) => x.run.id === props().drove);
++    const tabs = spaces().flatMap((s) => s.tabs);
++    const pick = (tab) => {
++      run("tab.select", { id: tab });
++      closeOverlay(props().overlay);
++    };
++
++    const rows = (g?.slots ?? []).map((slot) => {
++      const tab = tabs.find((x) => x.id === slot.tab);
++      const task = g.run.tasks.find((x) => (x.slot ?? 1) === slot.k && (x.state === "active" || x.state === "needs"));
++      const status = statusMark(tab?.status, t);
++
++      return h_flex().id(`drove-slot-${slot.k}`).h(32).px(10).gap(10).items_center().rounded(7).cursor_pointer()
++        .bg(tab?.active ? t.selected : t.popover).hover((s) => s.bg(t.hover))
++        .on_click(() => pick(slot.tab))
++        .child(div().w(52).flex_none().text_size(12.8).text_color(t.foreground).child(slotName(slot)))
++        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(task ? `Task ${task.n} · ${task.title}` : "Free"))
++        .when(Boolean(status), (el) => el.child(status));
++    });
++
++    return v_flex().size_full().p(4).bg(t.popover).text_color(t.foreground).children(rows);
 +  }
 +
    render() {
      const t = theme();
++    if (props()?.drove) return this.droveMenu(t);
      const space = spaces().find(p => p.active);
-@@ -96,18 +168,19 @@
+     const shown = space?.tabs ?? [];
+     const active = shown.findIndex(tab => tab.active);
+@@ -96,7 +207,7 @@
      if (selected !== this.selected || active !== this.selectedIndex) {
        this.selected = selected;
        this.selectedIndex = active;
@@ -104,23 +147,16 @@
      }
      const stop = (_e, cx) => cx.stop_propagation();
      const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-       .on_mouse_down("left", stop).on_click(action).child(label);
--    const item = (c, i) => {
-+    const item = (c, i, short = false) => {
-       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
-       const program = lead?.program;
--      const name = label(c, lead);
--      return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
-+      const full = label(c, lead);
-+      const name = short ? full.replace(/^Drove · /, "") : full;
-+      return h_flex().id(`tab-${c.id}`).h(29).px(short ? 8 : 10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
+@@ -107,7 +218,7 @@
+       const name = label(c, lead);
+       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
          // A rename or status dot on this or an earlier tab can push the active one out.
 -        .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
 +        .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(this.activeChild ?? active); cx.notify(); }))
          .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
          .hover(s => s.bg(t.hover))
          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-@@ -145,8 +218,8 @@
+@@ -145,8 +256,8 @@
        .on_mouse_up("left", () => { this.pressed = null; })
        .on_scroll_wheel(e => this.wheel(e))
        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)

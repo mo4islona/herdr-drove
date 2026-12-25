@@ -55,9 +55,9 @@ shared state (`review.runs`), so the patch reads only that.
 
 ### Tab group (optional)
 
-`patches/tabs-drove-group.diff` groups the tabs of each drove in a `tabs` mod: one "Drove · done/total"
-chip, then the source tab and the slot tabs in slot order. A click on the chip folds the group. A
-folded group shows its active tab and the status of its tabs.
+`patches/tabs-drove-group.diff` shows the tabs of each drove as one tab in a `tabs` mod:
+"Drove · done/total", with the active slot and the status of all its tabs. A click opens the main tab
+with the panel. Its arrow lists the slots, each with its status and its task in work.
 
 ## Configuration
 

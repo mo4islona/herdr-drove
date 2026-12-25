@@ -374,7 +374,9 @@ export class NewRun {
 
     return v_flex().id("new-run").size_full().min_h(0).p(20).gap(16).bg(t.popover).text_color(t.foreground).text_size(13.5)
       .child(v_flex().gap(4)
-        .child(div().text_size(16).font_semibold().child("New drove"))
+        .child(h_flex().gap(8).items_center()
+          .child(svg("mods/review/icons/drove.svg").size(17).text_color(t.muted))
+          .child(div().text_size(16).font_semibold().child("New drove")))
         .child(div().text_size(13).text_color(t.muted).child("Each task of the plan becomes a PR that a reviewer from another model reviews.")))
       .child(h_flex().flex_1().min_h(0).gap(20).items_stretch()
         .child(this.settings())

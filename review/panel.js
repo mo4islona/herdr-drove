@@ -149,6 +149,7 @@ export class RunPanel {
 
     return v_flex().gap(10).px(16).pt(14).pb(12).border_b(1).border_color(t.border)
       .child(h_flex().gap(8).items_center()
+        .child(svg("mods/review/icons/drove.svg").size(16).flex_none().text_color(t.muted))
         .child(div().flex_1().truncate().text_size(15).font_semibold().child(run.title ?? `Drove · ${run.tabName}`))
         .when(canPause, (el) => el.child(run.status === "paused"
           ? iconButton(`rp-pause-${run.id}`, "play", "Resume", togglePause)

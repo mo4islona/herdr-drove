@@ -291,23 +291,24 @@ class Button {
     const done = run.tasks.filter((x) => x.state === "approved" || x.state === "skipped").length;
     const total = run.tasks.length;
     const action = () => this.showRun(run);
-    const plain = svg("mods/workspace-chrome/circle-check.svg").size(14);
+    const logo = () => svg("mods/review/icons/drove.svg").size(14);
+    const working = h_flex().gap(5).items_center().child(logo()).child(spinner);
 
-    if (open.some((x) => x.state === "needs")) return { text: `${done} of ${total} done · Needs you`, icon: plain, action, accent: true };
-    if (run.status === "paused") return { text: `${done} of ${total} done · Paused`, icon: plain, action, accent: false };
-    if (run.status === "done") return { text: `Drove done · ${done} of ${total}`, icon: plain.text_color(t.done), action, accent: false };
+    if (open.some((x) => x.state === "needs")) return { text: `${done} of ${total} done · Needs you`, icon: logo(), action, accent: true };
+    if (run.status === "paused") return { text: `${done} of ${total} done · Paused`, icon: logo(), action, accent: false };
+    if (run.status === "done") return { text: `Drove done · ${done} of ${total}`, icon: logo().text_color(t.done), action, accent: false };
 
-    if (open.length > 1) return { text: `${open.length} tasks in work · ${done} of ${total} done`, icon: spinner, action, accent: false };
+    if (open.length > 1) return { text: `${open.length} tasks in work · ${done} of ${total} done`, icon: working, iconWidth: 31, action, accent: false };
 
     const step = task?.round > 0 ? `Round ${task.round}` : "Writing";
-    return { text: task ? `Task ${task.n} of ${total} · ${step}` : "Drove starts", icon: spinner, action, accent: false };
+    return { text: task ? `Task ${task.n} of ${total} · ${step}` : "Drove starts", icon: working, iconWidth: 31, action, accent: false };
   }
 
   // The block takes only the width of the button. Its size reports the block, not the button, so the width comes from the text.
-  fitBlock(text, cx) {
+  fitBlock(text, cx, iconWidth = 14) {
     if (checking()) return;
 
-    const px = Math.ceil(16 + 14 + 5 + textWidth(text) + 10 + 4);
+    const px = Math.ceil(16 + iconWidth + 5 + textWidth(text) + 10 + 4);
     if (px === this.blockPx) return;
 
     this.blockPx = px;
@@ -366,7 +367,8 @@ class Button {
 
     const tabRun = this.runOfTab();
     const draft = draftOf(tab);
-    if (tabRun) ({ text, icon, action, accent } = this.runButton(tabRun, spinner, t));
+    let iconWidth = 14;
+    if (tabRun) ({ text, icon, action, accent, iconWidth = 14 } = this.runButton(tabRun, spinner, t));
     else if (draft?.status === "requested" || draft?.status === "splitting") {
       text = "Splitting the plan";
       icon = spinner;
@@ -384,7 +386,7 @@ class Button {
       .on_mouse_down("left", stop).on_click(action)
       .child(icon).child(text);
 
-    this.fitBlock(text, cx);
+    this.fitBlock(text, cx, iconWidth);
 
     return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
       .child(pill);

@@ -1,9 +1,10 @@
 --- a/mods/agents/main.js
 +++ b/mods/agents/main.js
-@@ -67,6 +67,45 @@
+@@ -66,6 +66,45 @@
+ const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
  const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
  const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
- 
++
 +// The agents of a review run (mods/review): each slot's author, then the reviewers of its tasks.
 +// The run is in shared state, because a mod cannot import from another mod's folder.
 +// The drove's tab, with its panel in focus when the panel is open.
@@ -38,14 +39,13 @@
 +
 +    const done = r.tasks.filter((t) => t.state === "approved" || t.state === "skipped").length;
 +    const needs = r.tasks.some((t) => t.state === "needs");
-+    groups.push({ id: `run-${r.id}`, label: r.title ?? `Drove · ${r.tabName}`, count: `${done}/${r.tasks.length}`, status: needs ? "blocked" : null, members, roles, show: () => showDrove(r) });
++    groups.push({ id: `run-${r.id}`, label: r.title ?? `Drove · ${r.tabName}`, count: `${done}/${r.tasks.length}`, status: needs ? "blocked" : null, members, roles, icon: "mods/review/icons/drove.svg", show: () => showDrove(r) });
 +  }
 +  return groups;
 +}
-+
+ 
  function duration(ms) {
    const m = Math.floor(ms / 60000);
-   if (m < 1) return "<1m";
 @@ -235,6 +274,12 @@
      // it, it gets no row of its own, unless it's pinned.
      const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
@@ -88,12 +88,13 @@
      for (const a of rest) {
        const r = rankOf(a) || RANK.idle;
        const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-@@ -408,15 +455,21 @@
+@@ -408,15 +455,22 @@
            open ? this.folded.add(g.id) : this.folded.delete(g.id);
            cx.notify();
          })
 -        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
 -        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
++        .when(Boolean(g.icon), (el) => el.child(svg(g.icon).size(12).flex_none().text_color(t.dim)))
 +        .child(div().truncate().text_color(t[g.status] ?? t.dim)
 +          .when(Boolean(g.show), (el) => el.id(`${g.id}-show`).hover((s) => s.underline()).tooltip("Open the Drove panel")
 +            .on_click((_e, cx) => {

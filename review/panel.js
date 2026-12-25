@@ -154,12 +154,14 @@ export class RunPanel {
   }
 
   // A queued task waits when the task it builds on is not finished yet.
+  // What a queued task waits for: "task N", "all tasks", or nothing.
   waits(run, task) {
-    const dep = run.tasks.find((x) => x.n === task.after);
-    if (task.state !== "queued" || !dep) return null;
+    if (task.state !== "queued") return null;
+    const finished = (x) => x.state === "skipped" || (x.state === "approved" && (!run.merge || x.merged || x.mergeLeft));
 
-    const finished = dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
-    return finished ? null : dep;
+    if (task.after === "all") return run.tasks.some((x) => x.n !== task.n && !finished(x)) ? "all tasks" : null;
+    const dep = run.tasks.find((x) => x.n === task.after);
+    return dep && !finished(dep) ? `task ${dep.n}` : null;
   }
 
   icon(run, task) {
@@ -231,8 +233,9 @@ export class RunPanel {
     const open = task.state === "active" || task.state === "needs";
     const rounds = task.state === "approved" ? `${task.round} of ${task.maxRounds} rounds` : `up to ${task.maxRounds} rounds`;
     const facts = [`${PRESETS[task.effort].label} review`, rounds];
-    const dep = this.waits(run, task);
-    if (dep) facts.push(`waits for task ${dep.n}`);
+    const waits = this.waits(run, task);
+    if (waits) facts.push(`waits for ${waits}`);
+    else if (task.after === "all") facts.push("after all tasks");
     else if (task.after) facts.push(`builds on task ${task.after}`);
     if (task.base) facts.push(`from ${task.base}`);
 

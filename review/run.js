@@ -191,6 +191,38 @@ function baseOf(run, task) {
   return dep.base ?? run.base;
 }
 
+// The findings of one severity that finished tasks left open and no author answered, as a task text.
+async function leftovers(run, task) {
+  const items = [];
+
+  for (const t of run.tasks) {
+    if (t.n === task.n || t.state !== "approved" || !t.round) continue;
+
+    const last = await readJson(fileOf(run, t, `r${t.round}.json`), run.machine);
+    const answered = new Set();
+    for (let r = 1; r <= t.round; r++) {
+      const reply = await readJson(fileOf(run, t, `r${r}-reply.json`), run.machine);
+      for (const f of reply?.findings ?? []) answered.add(f.id);
+    }
+
+    for (const f of last?.findings ?? []) {
+      const open = f.status === "new" || f.status === "kept";
+      if (f.severity !== task.collect || !open || answered.has(f.id)) continue;
+      items.push(`- Task ${t.n} (PR #${t.pr}), ${f.id}: ${f.title} (\`${f.where}\`). Details: \`${fileOf(run, t, `r${t.round}.md`)}\`.`);
+    }
+  }
+  if (items.length === 0) return "";
+
+  return [
+    `Earlier tasks of this drove merged with these ${task.collect} findings open. No author answered them:`,
+    "",
+    ...items,
+    "",
+    "For each one, check that it still applies to the current code, then remove the duplicate with the smallest change:",
+    "share the helper, type or list that exists. Skip a finding that no longer applies, and say why in the PR description.",
+  ].join("\n");
+}
+
 // With merge on, every dependency is merged before a task starts, so each task starts from the remote base branch.
 async function startTask(run, task, slot = slotOf(run, task)) {
   const base = run.merge ? run.base : baseOf(run, task);
@@ -198,8 +230,20 @@ async function startTask(run, task, slot = slotOf(run, task)) {
   const remote = remotes?.stdout.trim().split("\n")[0];
   const from = run.merge && remote ? `${remote}/${base}` : base;
 
+  // A clean-up task gets its findings when it starts, so it also sees the tasks that ended last.
+  let body = task.body;
+  if (task.collect) {
+    body = await leftovers(run, task);
+    if (!body) {
+      updateTask(run.id, task.n, { state: "skipped", step: null });
+      log(run, task, "decision", `No ${task.collect} finding is left without an answer.`);
+      return;
+    }
+    updateTask(run.id, task.n, { body });
+  }
+
   const text = await template("run-write", {
-    n: String(task.n), total: String(run.tasks.length), title: task.title, body: task.body,
+    n: String(task.n), total: String(run.tasks.length), title: task.title, body,
     base, from, file: fileOf(run, task, "write.json"),
   });
 
@@ -432,6 +476,7 @@ function readyTasks(run) {
 
   const finished = (dep) => dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
   return queued.filter((t) => {
+    if (t.after === "all") return run.tasks.every((x) => x.n === t.n || finished(x));
     const dep = t.after ? run.tasks.find((x) => x.n === t.after) : null;
     return !dep || finished(dep);
   });

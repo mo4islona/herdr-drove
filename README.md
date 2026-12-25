@@ -53,6 +53,12 @@ and the rest.
 each slot's author and the reviewers of its tasks, with a done/total count. The drove state is in
 shared state (`review.runs`), so the patch reads only that.
 
+### Tab group (optional)
+
+`patches/tabs-drove-group.diff` groups the tabs of each drove in a `tabs` mod: one "Drove · done/total"
+chip, then the source tab and the slot tabs in slot order. A click on the chip folds the group. A
+folded group shows its active tab and the status of its tabs.
+
 ## Configuration
 
 Constants at the top of `review/run.js`:

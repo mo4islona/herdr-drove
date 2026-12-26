@@ -466,3 +466,23 @@ describe("the output rule", () => {
     expect(sentTo("author")[0]).toContain("Keep command output short");
   });
 });
+
+describe("a new session for a test run", () => {
+  it("clears the author before a verify step", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    await d.tick();
+    expect(sentTo("author")[0]).toBe("/clear");
+    expect(sentTo("author")[1]).toContain("The reviewer approved pull request #7");
+  });
+
+  it("keeps the session when the author fixes the failures of the last run", async () => {
+    const d = drove([{}]);
+    d.set({ state: "needs", step: "verify", pr: 7, branch: "b", needs: { reason: "tests", summary: "2 failed." } });
+    await resolve(d.now(), d.task(), "fix");
+    await d.tick();
+    await d.tick();
+    expect(sentTo("author")[0]).toContain("fix every failure of the last run");
+  });
+});

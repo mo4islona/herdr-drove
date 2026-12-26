@@ -441,7 +441,10 @@ async function startVerify(run, task) {
   await freeBranch(run, task);
   const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;
   const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope, fixRule });
-  queue(run, task, authorOf(run, task), text, file);
+
+  // The write and fix history is large, and a test run does not need it. A fix of the last failures does.
+  const reset = task.fixAll ? null : NEW_SESSION[authorKind(run)] ?? null;
+  queue(run, task, authorOf(run, task), text, file, {}, { reset });
 }
 
 function needYou(run, task, reason, summary, extra = {}) {

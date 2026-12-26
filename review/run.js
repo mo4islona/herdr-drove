@@ -36,8 +36,6 @@ const KEY = "review.runs";
 const READY_TIMEOUT_MS = 600000;
 const ORCHESTRATOR_TIMEOUT_MS = 600000;
 const STALL_GRACE_MS = 30000;
-/** How many tasks of a drove run the full test set at once. */
-const VERIFY_LIMIT = 2;
 
 /** Every run, also finished ones, until the person closes its panel. */
 export const runs = () => shared(KEY) ?? [];
@@ -652,11 +650,12 @@ export async function tickTask(run, n) {
     return;
   }
 
-  // Many full test sets at once overload the shared test machine, and then none of them ends.
+  // Too many full test sets at once overload the repo's test machine, and then none of them ends.
+  // `run.verifyLimit`: the repo's limit; a drove from before it has none.
   // startVerify sets the step before its first await, so the next task counts it.
   if (task.step === "verify-wait") {
     const verifying = run.tasks.filter((t) => t.n !== task.n && t.state === "active" && t.step === "verify").length;
-    if (verifying < VERIFY_LIMIT) await startVerify(run, task);
+    if (verifying < (run.verifyLimit ?? Infinity)) await startVerify(run, task);
     return;
   }
 
@@ -868,7 +867,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, merge = "squash" }) {
+export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -888,6 +887,7 @@ export function makeRun({ source, author, authorAgent, reviewer, orchestrator = 
     base,
     stack: true,
     parallel,
+    verifyLimit,
     merge,
     slots: [{ k: 1, author, tab: source.tab, cwd: source.cwd, worktree: null }],
     dir: `${DIR}/run-${id}`,

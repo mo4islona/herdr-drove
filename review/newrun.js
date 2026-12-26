@@ -14,6 +14,8 @@ const ROLES = ["author", "reviewer", "orchestrator"];
 const DEFAULT_EFFORT = "medium";
 // The roles of the last drove, so a new drove starts with the same choices.
 const LAST_ROLES = "review.drove-roles";
+// Settings that depend on the repo's test machine, by repo root.
+const REPO_SETTINGS = "review.repo-settings";
 const SETTINGS_WIDTH = 400;
 const STEPS_SHOWN = 6;
 
@@ -82,6 +84,13 @@ export class NewRun {
     });
     this.slots.on("blur", (_e, cx) => this.slots.set_value(String(this.parallel())));
 
+    this.testRunsField = InputState.new({ value: String(this.testRuns()) });
+    this.testRunsField.on("change", (_e, cx) => {
+      const n = Number(this.testRunsField.value());
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_PARALLEL) this.setTestRuns(n, cx, false);
+    });
+    this.testRunsField.on("blur", (_e, cx) => this.testRunsField.set_value(String(this.testRuns())));
+
     this.planName = this.draft()?.planName ?? null;
     this.planBox = TextareaState.new({ placeholder: "Paste the plan here, or open a file" });
     this.planBox.set_value(this.draft()?.planBody ?? "");
@@ -102,6 +111,8 @@ export class NewRun {
 
     cx.spawn(async (cx) => {
       this.base = await this.baseBranch().catch(() => null);
+      this.repo = await this.repoRoot().catch(() => null);
+      this.testRunsField.set_value(String(this.testRuns()));
       cx.notify();
     });
 
@@ -303,6 +314,29 @@ export class NewRun {
     cx.notify();
   }
 
+  async repoRoot() {
+    const root = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: this.source.cwd, on: this.source.machine });
+    return root.code === 0 ? root.stdout.trim() || null : null;
+  }
+
+  repoKey() {
+    return this.repo ?? this.source.cwd;
+  }
+
+  // How many tasks run the full test set at once. A repo with no saved value has no limit below "Tasks at once".
+  testRuns() {
+    return this.draft()?.testRuns ?? shared(REPO_SETTINGS)?.[this.repoKey()]?.testRuns ?? this.parallel();
+  }
+
+  setTestRuns(n, cx, typed = true) {
+    const all = shared(REPO_SETTINGS) ?? {};
+    const key = this.repoKey();
+    saveDraft(this.source.tab, { source: this.source, testRuns: n });
+    setShared(REPO_SETTINGS, { ...all, [key]: { ...all[key], testRuns: n } });
+    if (typed) this.testRunsField.set_value(String(n));
+    cx.notify();
+  }
+
   merge() {
     return this.draft()?.merge === undefined ? "squash" : this.draft().merge;
   }
@@ -384,7 +418,7 @@ export class NewRun {
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
       title: planTitle(this.draft().planBody, this.draft().planName),
-      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), merge: this.merge(),
+      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
@@ -432,6 +466,7 @@ export class NewRun {
       }))))
       .when(Boolean(this.tasks?.length) && !this.splitting(), (el) => el.child(row("Review depth", this.depthControl())))
       .child(row("Tasks at once", stepper("nr-parallel", this.slots, this.parallel(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setParallel(n, cx))))
+      .child(row("Test runs at once", stepper("nr-test-runs", this.testRunsField, this.testRuns(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setTestRuns(n, cx))))
       .child(row("After approval", toggle("nr-merge", Boolean(this.merge()), "Squash and merge", (on, cx) => {
         saveDraft(this.source.tab, { source: this.source, merge: on ? "squash" : null });
         cx.notify();

@@ -107,3 +107,23 @@ describe("the base branch", () => {
     expect(await dialog().baseBranch()).toBe("feat/old");
   });
 });
+
+describe("the test runs at once", () => {
+  const cx = { notify: () => {} };
+  const field = () => ({ value: () => "", set_value: () => {} });
+
+  it("has no limit below the tasks at once in a new repo", () => {
+    const view = dialog();
+    expect(view.testRuns()).toBe(view.parallel());
+  });
+
+  it("is kept for each repo", () => {
+    const view = Object.assign(dialog(), { repo: "/code", testRunsField: field() });
+    view.setTestRuns(2, cx);
+
+    const sameRepo = Object.assign(dialog({ tab: "tab2", cwd: "/code/sub", family: "anthropic" }), { repo: "/code" });
+    const otherRepo = Object.assign(dialog({ tab: "tab3", cwd: "/other", family: "anthropic" }), { repo: "/other" });
+    expect(sameRepo.testRuns()).toBe(2);
+    expect(otherRepo.testRuns()).toBe(otherRepo.parallel());
+  });
+});

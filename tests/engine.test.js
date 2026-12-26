@@ -172,8 +172,8 @@ describe("a drove note", () => {
 });
 
 describe("the full test set", () => {
-  it("runs for two tasks at a time, so the test machine is not overloaded", async () => {
-    const d = drove([{}, {}, {}]);
+  it("runs for as many tasks at a time as the repo allows", async () => {
+    const d = drove([{}, {}, {}], { verifyLimit: 2 });
     for (const n of [1, 2, 3]) d.set({ state: "active", step: "verify-wait", pr: 6 + n, branch: `b${n}` }, n);
 
     for (const n of [1, 2, 3]) await d.tick(n);
@@ -189,12 +189,19 @@ describe("the full test set", () => {
   });
 
   it("does not count a task in verify that needs the person", async () => {
-    const d = drove([{}, {}, {}]);
+    const d = drove([{}, {}, {}], { verifyLimit: 2 });
     d.set({ state: "needs", step: "verify", pr: 7, branch: "a" }, 1);
     d.set({ state: "active", step: "verify", pr: 8, branch: "b" }, 2);
     d.set({ state: "active", step: "verify-wait", pr: 9, branch: "c" }, 3);
 
     await d.tick(3);
     expect(d.task(3).step).toBe("verify");
+  });
+
+  it("has no limit in a drove from before the setting", async () => {
+    const d = drove([{}, {}, {}]);
+    for (const n of [1, 2, 3]) d.set({ state: "active", step: "verify-wait", pr: 6 + n, branch: `b${n}` }, n);
+    for (const n of [1, 2, 3]) await d.tick(n);
+    expect([1, 2, 3].map((n) => d.task(n).step)).toEqual(["verify", "verify", "verify"]);
   });
 });

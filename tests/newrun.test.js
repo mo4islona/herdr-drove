@@ -127,3 +127,14 @@ describe("the test runs at once", () => {
     expect(otherRepo.testRuns()).toBe(otherRepo.parallel());
   });
 });
+
+describe("the full test set interval", () => {
+  it("suggests 10 merged tasks in a new repo, and keeps the value for each repo", () => {
+    const view = Object.assign(dialog(), { repo: "/code", checkEveryField: { set_value: () => {} } });
+    expect(view.checkEvery()).toBe(10);
+
+    view.setCheckEvery(15, { notify: () => {} });
+    const sameRepo = Object.assign(dialog({ tab: "tab2", cwd: "/code", family: "anthropic" }), { repo: "/code" });
+    expect(sameRepo.checkEvery()).toBe(15);
+  });
+});

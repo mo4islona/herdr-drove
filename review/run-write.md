@@ -3,7 +3,7 @@ Task {{n}} of {{total}} of a review run: **{{title}}**
 {{body}}
 
 1. Run `git fetch`, then create a new branch from `{{from}}`. Name it for this task.
-2. Do the task. Run only the tests that cover your change, where the repo notes say tests run (for example a test server in `CLAUDE.local.md`). Other tasks of this run use the same machines at the same time: on a shared test machine, copy the repo to a folder of your own, `task-{{n}}` in the test folder, and not to the shared copy. Do not run the full test set, also when the repo notes ask for it after each change: the run does that once, before the merge.
+2. Do the task. Run only the tests that cover your change, where the repo notes say tests run (for example a test server in `CLAUDE.local.md`). Other tasks of this run use the same machines at the same time: on a shared test machine, copy the repo to a folder of your own, `task-{{n}}` in the test folder, and not to the shared copy. Do not run the full test set, also when the repo notes ask for it after each change: the drove runs it.
 3. Commit, push, and open a **draft** pull request against `{{base}}` with `gh pr create --draft --base {{base}}`.
 4. Write this JSON to `{{file}}`: `{"pr": <PR number>, "branch": "<branch name>"}`.
 

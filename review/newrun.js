@@ -16,6 +16,9 @@ const DEFAULT_EFFORT = "medium";
 const LAST_ROLES = "review.drove-roles";
 // Settings that depend on the repo's test machine, by repo root.
 const REPO_SETTINGS = "review.repo-settings";
+// A suggestion only: the person sets the value for each repo.
+const SUGGESTED_CHECK_EVERY = 10;
+const MAX_CHECK_EVERY = 50;
 const SETTINGS_WIDTH = 400;
 const STEPS_SHOWN = 6;
 
@@ -91,6 +94,13 @@ export class NewRun {
     });
     this.testRunsField.on("blur", (_e, cx) => this.testRunsField.set_value(String(this.testRuns())));
 
+    this.checkEveryField = InputState.new({ value: String(this.checkEvery()) });
+    this.checkEveryField.on("change", (_e, cx) => {
+      const n = Number(this.checkEveryField.value());
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_CHECK_EVERY) this.setCheckEvery(n, cx, false);
+    });
+    this.checkEveryField.on("blur", (_e, cx) => this.checkEveryField.set_value(String(this.checkEvery())));
+
     this.planName = this.draft()?.planName ?? null;
     this.planBox = TextareaState.new({ placeholder: "Paste the plan here, or open a file" });
     this.planBox.set_value(this.draft()?.planBody ?? "");
@@ -113,6 +123,7 @@ export class NewRun {
       this.base = await this.baseBranch().catch(() => null);
       this.repo = await this.repoRoot().catch(() => null);
       this.testRunsField.set_value(String(this.testRuns()));
+      this.checkEveryField.set_value(String(this.checkEvery()));
       cx.notify();
     });
 
@@ -329,12 +340,28 @@ export class NewRun {
   }
 
   setTestRuns(n, cx, typed = true) {
-    const all = shared(REPO_SETTINGS) ?? {};
-    const key = this.repoKey();
-    saveDraft(this.source.tab, { source: this.source, testRuns: n });
-    setShared(REPO_SETTINGS, { ...all, [key]: { ...all[key], testRuns: n } });
+    this.saveRepoSetting("testRuns", n);
     if (typed) this.testRunsField.set_value(String(n));
     cx.notify();
+  }
+
+  // After how many merged tasks the full test set runs. The verify step before each merge runs only the PR's tests.
+  checkEvery() {
+    return this.draft()?.checkEvery ?? shared(REPO_SETTINGS)?.[this.repoKey()]?.checkEvery ?? SUGGESTED_CHECK_EVERY;
+  }
+
+  setCheckEvery(n, cx, typed = true) {
+    this.saveRepoSetting("checkEvery", n);
+    if (typed) this.checkEveryField.set_value(String(n));
+    cx.notify();
+  }
+
+  // The draft keeps the value for this drove, the repo settings for the next one.
+  saveRepoSetting(name, value) {
+    const all = shared(REPO_SETTINGS) ?? {};
+    const key = this.repoKey();
+    saveDraft(this.source.tab, { source: this.source, [name]: value });
+    setShared(REPO_SETTINGS, { ...all, [key]: { ...all[key], [name]: value } });
   }
 
   merge() {
@@ -418,7 +445,7 @@ export class NewRun {
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
       title: planTitle(this.draft().planBody, this.draft().planName),
-      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), merge: this.merge(),
+      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.checkEvery(), merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
@@ -467,6 +494,7 @@ export class NewRun {
       .when(Boolean(this.tasks?.length) && !this.splitting(), (el) => el.child(row("Review depth", this.depthControl())))
       .child(row("Tasks at once", stepper("nr-parallel", this.slots, this.parallel(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setParallel(n, cx))))
       .child(row("Test runs at once", stepper("nr-test-runs", this.testRunsField, this.testRuns(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setTestRuns(n, cx))))
+      .child(row("Full test set after every N merged tasks", stepper("nr-check-every", this.checkEveryField, this.checkEvery(), { min: 1, max: MAX_CHECK_EVERY }, (n, cx) => this.setCheckEvery(n, cx))))
       .child(row("After approval", toggle("nr-merge", Boolean(this.merge()), "Squash and merge", (on, cx) => {
         saveDraft(this.source.tab, { source: this.source, merge: on ? "squash" : null });
         cx.notify();

@@ -289,10 +289,12 @@ async function startTask(run, task, slot = slotOf(run, task)) {
     updateTask(run.id, task.n, { body });
   }
 
-  const text = await template("run-write", {
-    n: String(task.n), total: String(run.tasks.length), title: task.title, body,
-    base, from, file: fileOf(run, task, "write.json"),
-  });
+  const text = task.checkpoint
+    ? await template("run-check", { n: String(task.n), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
+    : await template("run-write", {
+      n: String(task.n), total: String(run.tasks.length), title: task.title, body,
+      base, from, file: fileOf(run, task, "write.json"),
+    });
 
   // An author that did a task before gets a new session. Slot 1's first task keeps the session, which can hold the plan.
   const used = run.tasks.some((t) => t.n !== task.n && t.started && (t.slot ?? 1) === slot.k);
@@ -408,7 +410,10 @@ async function startVerify(run, task) {
   const file = fileOf(run, task, "verify.json");
   await exec("rm", ["-f", file], { on: run.machine });
   const conflict = task.syncs ? `GitHub reports a merge conflict with \`${run.base}\`, so this step is required.` : "";
-  const text = await template("run-verify", { ...prVars(task), n: String(task.n), base: run.base, conflict, file });
+  const scope = run.checkEvery
+    ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
+    : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), base: run.base, conflict, file, scope });
   queue(run, task, authorOf(run, task), text, file);
 }
 
@@ -546,14 +551,38 @@ async function fileExists(path, machine) {
 /** The queued tasks that can start now, in plan order. One at a time keeps the plain plan order. */
 function readyTasks(run) {
   const queued = run.tasks.filter((t) => t.state === "queued");
-  if (parallelOf(run) === 1) return queued.slice(0, 1);
+  if (parallelOf(run) === 1) return [queued.find((t) => t.checkpoint) ?? queued[0]].filter(Boolean);
 
   const finished = (dep) => dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
-  return queued.filter((t) => {
+  const ready = queued.filter((t) => {
+    if (t.checkpoint) return true;
     if (t.after === "all") return run.tasks.every((x) => x.n === t.n || finished(x));
     const dep = t.after ? run.tasks.find((x) => x.n === t.after) : null;
     return !dep || finished(dep);
   });
+  return [...ready.filter((t) => t.checkpoint), ...ready.filter((t) => !t.checkpoint)];
+}
+
+// A task that runs the full test set after every `run.checkEvery` merged tasks, and once after the last merge.
+// One at a time: a new one waits until the open one ends.
+function addCheckpoint(run) {
+  if (!run.checkEvery || !run.merge) return;
+
+  const checkpoints = run.tasks.filter((t) => t.checkpoint);
+  if (checkpoints.some((t) => !["approved", "skipped"].includes(t.state))) return;
+
+  const covered = new Set(checkpoints.flatMap((t) => t.covers));
+  const uncovered = run.tasks.filter((t) => !t.checkpoint && t.merged && !covered.has(t.n)).map((t) => t.n);
+  const othersLeft = run.tasks.some((t) => !t.checkpoint && !["approved", "skipped"].includes(t.state));
+  const due = uncovered.length >= run.checkEvery || (uncovered.length > 0 && !othersLeft);
+  if (!due) return;
+
+  const n = Math.max(...run.tasks.map((t) => t.n)) + 1;
+  const task = {
+    n, title: `Full test set after ${uncovered.length} merged tasks`, body: "", effort: "quick", after: null,
+    checkpoint: true, covers: uncovered, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
+  };
+  updateRun(run.id, (r) => ({ tasks: [...r.tasks, task] }));
 }
 
 /** Squash-merges an approved PR. A PR from before merge mode can target the previous task's branch, so it moves to the base first. */
@@ -614,6 +643,9 @@ export async function schedule(run) {
     }
     run = runById(run.id);
   }
+
+  addCheckpoint(run);
+  run = runById(run.id);
 
   const queued = run.tasks.some((t) => t.state === "queued");
   if (!queued && openTasks(run).length === 0) {
@@ -722,6 +754,12 @@ async function backgroundWork(terminal) {
 async function advance(run, task) {
   if (task.step === "write") {
     let out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    if (task.checkpoint && out?.passed && !out.pr) {
+      const now = Date.now();
+      updateTask(run.id, task.n, { state: "approved", step: null, wait: null, verified: true, merged: now, finished: now });
+      log(run, task, "tests", String(out.summary ?? "The full test set passed."));
+      return;
+    }
     // The author can still be writing the file.
     if (!out?.pr) {
       await exec("sleep", ["3"]);
@@ -867,7 +905,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, merge = "squash" }) {
+export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, checkEvery = null, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -888,6 +926,7 @@ export function makeRun({ source, author, authorAgent, reviewer, orchestrator = 
     stack: true,
     parallel,
     verifyLimit,
+    checkEvery,
     merge,
     slots: [{ k: 1, author, tab: source.tab, cwd: source.cwd, worktree: null }],
     dir: `${DIR}/run-${id}`,

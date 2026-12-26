@@ -205,3 +205,80 @@ describe("the full test set", () => {
     expect([1, 2, 3].map((n) => d.task(n).step)).toEqual(["verify", "verify", "verify"]);
   });
 });
+
+describe("the full test set every N merged tasks", () => {
+  const merged = (d, ...ns) => { for (const n of ns) d.set({ state: "approved", step: null, pr: 6 + n, branch: `b${n}`, verified: true, merged: Date.now() }, n); };
+
+  it("leaves only the PR's tests to the verify step", async () => {
+    const d = drove([{}], { checkEvery: 10 });
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    expect(d.task().outbox.text).toContain("Do not run the full test set: the drove runs it after every 10 merged tasks.");
+  });
+
+  it("keeps the full test set in the verify step of a drove from before", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    expect(d.task().outbox.text).toContain("Run the full test set the way the repo's notes say");
+  });
+
+  it("adds a check task after N merges, and starts it before the next task", async () => {
+    const d = drove([{}, {}, {}], { checkEvery: 2 });
+    merged(d, 1, 2);
+
+    await d.schedule();
+    expect(d.task(4)).toMatchObject({ checkpoint: true, covers: [1, 2], state: "active", step: "write" });
+    expect(d.task(3).state).toBe("queued");
+
+    await d.tick(4);
+    expect(sentTo("author")[0]).toContain("**run the full test set**");
+    expect(sentTo("author")[0]).toContain("since the last full run: 1, 2.");
+  });
+
+  it("ends the check task with no PR when all tests pass", async () => {
+    const d = drove([{}, {}], { checkEvery: 1 });
+    merged(d, 1);
+    await d.schedule();
+    await d.tick(3);
+
+    d.write("write.json", { passed: true, summary: "812 passed" }, 3);
+    await d.tick(3);
+    expect(d.task(3)).toMatchObject({ state: "approved", merged: expect.any(Number) });
+    expect(d.task(3).history.at(-1)).toMatchObject({ kind: "tests", text: "812 passed" });
+    expect(d.task(3).reviewer).toBeUndefined();
+  });
+
+  it("reviews the fix of a check task that found failures", async () => {
+    const d = drove([{}, {}], { checkEvery: 1 });
+    merged(d, 1);
+    await d.schedule();
+    await d.tick(3);
+
+    d.write("write.json", { pr: 50, branch: "check-3", summary: "Fixed a flaky wait" }, 3);
+    await d.tick(3);
+    expect(d.task(3)).toMatchObject({ state: "active", step: "review", pr: 50 });
+  });
+
+  it("runs once more after the last merge, then the drove ends", async () => {
+    const d = drove([{}], { checkEvery: 10 });
+    merged(d, 1);
+
+    await d.schedule();
+    expect(d.task(2)).toMatchObject({ checkpoint: true, covers: [1] });
+    expect(d.now().status).toBe("running");
+
+    d.set({ state: "approved", step: null, merged: Date.now() }, 2);
+    await d.schedule();
+    expect(d.now().status).toBe("done");
+    expect(d.now().tasks).toHaveLength(2);
+  });
+
+  it("adds no check task in a drove from before the setting", async () => {
+    const d = drove([{}]);
+    merged(d, 1);
+    await d.schedule();
+    expect(d.now()).toMatchObject({ status: "done" });
+    expect(d.now().tasks).toHaveLength(1);
+  });
+});

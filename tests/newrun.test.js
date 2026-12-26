@@ -138,3 +138,18 @@ describe("the full test set interval", () => {
     expect(sameRepo.checkEvery()).toBe(15);
   });
 });
+
+describe("the full test set choice", () => {
+  const cx = { notify: () => {} };
+
+  it("runs the full set every N merged tasks by default", () => {
+    expect(dialog().fullTests()).toBe("every");
+  });
+
+  it("keeps the choice before each merge for the repo", () => {
+    const view = Object.assign(dialog(), { repo: "/code" });
+    view.setFullTests("merge", cx);
+    const next = Object.assign(dialog({ tab: "tab2", cwd: "/code", family: "anthropic" }), { repo: "/code" });
+    expect(next.fullTests()).toBe("merge");
+  });
+});

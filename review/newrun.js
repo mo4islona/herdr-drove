@@ -345,7 +345,17 @@ export class NewRun {
     cx.notify();
   }
 
-  // After how many merged tasks the full test set runs. The verify step before each merge runs only the PR's tests.
+  // "merge": the full test set runs before each merge. "every": the verify step runs only the PR's tests,
+  // and the full set runs after every checkEvery() merged tasks.
+  fullTests() {
+    return this.draft()?.fullTests ?? shared(REPO_SETTINGS)?.[this.repoKey()]?.fullTests ?? "every";
+  }
+
+  setFullTests(mode, cx) {
+    this.saveRepoSetting("fullTests", mode);
+    cx.notify();
+  }
+
   checkEvery() {
     return this.draft()?.checkEvery ?? shared(REPO_SETTINGS)?.[this.repoKey()]?.checkEvery ?? SUGGESTED_CHECK_EVERY;
   }
@@ -445,7 +455,7 @@ export class NewRun {
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
       title: planTitle(this.draft().planBody, this.draft().planName),
-      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.checkEvery(), merge: this.merge(),
+      plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.fullTests() === "every" ? this.checkEvery() : null, merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
@@ -477,6 +487,18 @@ export class NewRun {
       .when(all === null, (el) => el.child(div().text_size(12.5).text_color(t.dim).child("Per task")));
   }
 
+  fullTestsControl() {
+    const t = theme();
+    const mode = this.fullTests();
+    const modes = [["merge", "Before each merge"], ["every", "Every N merged tasks"]];
+
+    return v_flex().gap(8)
+      .child(h_flex().child(segmented("nr-full-tests", modes, mode, (m, cx) => this.setFullTests(m, cx))))
+      .when(mode === "every", (el) => el.child(h_flex().gap(8).items_center()
+        .child(stepper("nr-check-every", this.checkEveryField, this.checkEvery(), { min: 1, max: MAX_CHECK_EVERY }, (n, cx) => this.setCheckEvery(n, cx)))
+        .child(div().text_size(12.5).text_color(t.muted).child("merged tasks"))));
+  }
+
   settings() {
     const t = theme();
     const row = (title, control) => v_flex().gap(6).child(div().text_size(12.5).text_color(t.muted).child(title)).child(control);
@@ -494,7 +516,7 @@ export class NewRun {
       .when(Boolean(this.tasks?.length) && !this.splitting(), (el) => el.child(row("Review depth", this.depthControl())))
       .child(row("Tasks at once", stepper("nr-parallel", this.slots, this.parallel(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setParallel(n, cx))))
       .child(row("Test runs at once", stepper("nr-test-runs", this.testRunsField, this.testRuns(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setTestRuns(n, cx))))
-      .child(row("Full test set after every N merged tasks", stepper("nr-check-every", this.checkEveryField, this.checkEvery(), { min: 1, max: MAX_CHECK_EVERY }, (n, cx) => this.setCheckEvery(n, cx))))
+      .child(row("Full test set", this.fullTestsControl()))
       .child(row("After approval", toggle("nr-merge", Boolean(this.merge()), "Squash and merge", (on, cx) => {
         saveDraft(this.source.tab, { source: this.source, merge: on ? "squash" : null });
         cx.notify();

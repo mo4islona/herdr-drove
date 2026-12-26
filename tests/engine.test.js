@@ -327,22 +327,58 @@ describe("the clean-up after a task", () => {
 });
 
 describe("the worktree rule", () => {
-  it("tells a slot with a worktree to stay in it", () => {
+  it("tells a slot with a worktree to stay in it, and slot 1 in the checkout to keep off it", () => {
     expect(placeRule({ worktree: "/w/s2" })).toContain("do not run `git worktree add`");
     expect(placeRule({ worktree: null })).toContain("Do the task in a separate worktree");
   });
 
-  it("keeps slot 1 off the person's checkout, and reviewers out of new worktrees", async () => {
+  it("tells authors in a slot and reviewers not to add worktrees", async () => {
     const d = drove([{}]);
     await d.schedule();
     await d.tick();
-    expect(sentTo("author")[0]).toContain("This folder is the person's own checkout: do not switch its branch");
-    expect(sentTo("author")[0]).not.toContain("Switch branches in the current folder");
+    expect(sentTo("author")[0]).toContain("You already work in a worktree of your own");
 
     d.write("write.json", { pr: 7, branch: "b" });
     await d.tick();
     await d.tick();
     expect(sentTo(d.task().reviewer)[0]).toContain("Do not run `git worktree add`");
+  });
+});
+
+describe("slot 1", () => {
+  const ROOT = (args) => (args[1].includes("rev-parse --show-toplevel") ? { code: 0, stdout: "/code/aurora\n", stderr: "" } : undefined);
+
+  it("moves out of the person's checkout before its first task, and the tab's agent stays the person's", async () => {
+    const d = drove([{}], { ownCheckout: true });
+    host.programs.sh = ROOT;
+    await d.schedule();
+
+    const slot = d.now().slots[0];
+    expect(slot).toMatchObject({ k: 1, worktree: "/code/.herdr-worktrees/aurora-s1", cwd: "/code/.herdr-worktrees/aurora-s1" });
+    expect(slot.author).not.toBe("author");
+    expect(execsOf("sh").some((e) => e.args[1].includes("worktree add") && e.args.includes("/code/.herdr-worktrees/aurora-s1"))).toBe(true);
+    expect(d.task()).toMatchObject({ state: "active", slot: 1 });
+
+    await d.tick();
+    expect(sentTo("author")).toEqual([]);
+    expect(sentTo(slot.author)[0]).toContain("**Task 1**");
+  });
+
+  it("stays in the checkout while its task is open", async () => {
+    const d = drove([{}, {}], { ownCheckout: true, parallel: 1 });
+    host.programs.sh = ROOT;
+    d.set({ state: "active", step: "fix", slot: 1 });
+    await d.schedule();
+    expect(d.now().slots[0]).toMatchObject({ author: "author", worktree: null });
+    expect(d.task(2).state).toBe("queued");
+  });
+
+  it("frees the task branch from other worktrees before a verify step", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "support-re-exports", slot: 1 });
+    await d.tick();
+    const free = execsOf("sh").find((e) => e.args[1].includes("worktree remove") && !e.args[1].includes("branch -D"));
+    expect(free.args.slice(3)).toEqual(["/code/aurora", "support-re-exports", "/code/.herdr-worktrees/aurora-s1"]);
   });
 });
 

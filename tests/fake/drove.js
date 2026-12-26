@@ -17,6 +17,8 @@ export function drove(tasks, options = {}) {
     tasks: tasks.map((t, i) => ({ n: i + 1, title: `Task ${i + 1}`, body: "", effort: "standard", after: null, ...t })),
     ...options,
   });
+  // Slot 1 in a worktree, as after its first move. `ownCheckout` keeps it in the person's checkout.
+  if (!options.ownCheckout) run.slots[0] = { ...run.slots[0], root: "/code/aurora", worktree: "/code/.herdr-worktrees/aurora-s1", v: 2 };
   addRun(run);
 
   const now = () => runById(run.id);

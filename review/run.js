@@ -60,7 +60,7 @@ const isOpen = (task) => task.state === "active" || task.state === "needs";
 export const openTasks = (run) => run.tasks.filter(isOpen);
 export const parallelOf = (run) => run.parallel ?? 1;
 
-/** The author slots. Slot 1 is the author in the run's tab; the others are agents in worktrees. */
+/** The author slots, each an agent in a worktree. A drove starts with slot 1 in the person's checkout, until that slot is free. */
 export const slotsOf = (run) => run.slots ?? [{ k: 1, author: run.author, tab: run.tab, cwd: run.cwd, worktree: null }];
 export const slotOf = (run, task) => slotsOf(run).find((s) => s.k === (task.slot ?? 1)) ?? slotsOf(run)[0];
 export const authorOf = (run, task) => slotOf(run, task).author;
@@ -426,6 +426,7 @@ async function startVerify(run, task) {
   const scope = run.checkEvery
     ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
+  await freeBranch(run, task);
   const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;
   const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope, fixRule });
   queue(run, task, authorOf(run, task), text, file);
@@ -630,20 +631,30 @@ async function mergePr(run, task) {
   await cleanUp(run, task);
 }
 
-// What a merged task leaves: extra worktrees on its branch, the local branch and the remote branch.
-// $1: the repo root, $2: the branch, then the worktrees to keep. No --force: a worktree with changes stays,
-// and git keeps a branch that is checked out anywhere.
-const CLEAN_TASK = `root=$1; branch=$2; shift 2
+// Removes the worktrees that hold a branch, so that a slot can switch to it.
+// $1: the repo root, $2: the branch, then the worktrees to keep. No --force: a worktree with changes stays.
+const FREE_BRANCH = `root=$1; branch=$2; shift 2
 git -C "$root" worktree list --porcelain | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w}' |
 while read -r wt; do
   keep=0
   for k in "$root" "$@"; do [ "$wt" = "$k" ] && keep=1; done
   [ "$keep" = 0 ] && git -C "$root" worktree remove "$wt" 2>/dev/null
 done
-git -C "$root" worktree prune
+git -C "$root" worktree prune`;
+
+// After a merge, also the local and the remote branch go. Git keeps a branch that is checked out anywhere.
+const CLEAN_TASK = `${FREE_BRANCH}
 git -C "$root" branch -D "$branch" 2>/dev/null
 git -C "$root" push --quiet origin --delete "$branch" 2>/dev/null
 exit 0`;
+
+async function freeBranch(run, task) {
+  const slot = slotOf(run, task);
+  if (!slot?.worktree || !task.branch) return;
+
+  const slots = slotsOf(run).map((s) => s.worktree).filter(Boolean);
+  await sh(run, `${FREE_BRANCH}\nexit 0`, [slot.root, task.branch, ...slots]).catch(() => {});
+}
 
 async function cleanUp(run, task) {
   if (!task.branch || task.branch === run.base) return;
@@ -1028,9 +1039,12 @@ async function freeSlot(run) {
   const busy = new Set(openTasks(run).map((t) => t.slot ?? 1));
   const free = slotsOf(run).filter((s) => !busy.has(s.k));
 
-  // A closed slot 1 author still takes the task: the tick then asks the person, as before slots.
-  const live = free.find((s) => isLive(s.author)) ?? free.find((s) => s.k === 1);
-  if (live?.worktree && live.v !== SLOT_VERSION) return ensureSlot(run, live.k, true);
+  // The person's checkout can hold their uncommitted work, and the agent in the run's tab stays theirs.
+  const inCheckout = free.find((s) => !s.worktree);
+  if (inCheckout) return openSlot(run, inCheckout.k);
+
+  const live = free.find((s) => isLive(s.author));
+  if (live && live.v !== SLOT_VERSION) return ensureSlot(run, live.k, true);
   if (live) return live;
 
   const closed = free.find((s) => s.worktree);
@@ -1052,7 +1066,7 @@ async function openSlot(run, k) {
 
   await sh(run, ADD_WORKTREE, [root, worktree, run.base]);
   const slot = { k, root, worktree, cwd, author: null, tab: null };
-  updateRun(run.id, (r) => ({ slots: [...slotsOf(r), slot] }));
+  updateRun(run.id, (r) => ({ slots: [...slotsOf(r).filter((s) => s.k !== k), slot].sort((a, b) => a.k - b.k) }));
   return ensureSlot(runById(run.id), k);
 }
 

@@ -322,7 +322,7 @@ describe("the clean-up after a task", () => {
     const d = drove([{}]);
     d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
     await d.tick();
-    expect(d.task().outbox.text).toContain("Remove what you made for this task on the test machine: the `task-1` folder");
+    expect(d.task().outbox.text).toContain(`Remove what you made for this task on the test machine: the \`${d.now().id}-task-1\` folder`);
   });
 });
 

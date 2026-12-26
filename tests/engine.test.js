@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { execsOf, host, resetHost, sentTo, setAgent } from "herdr";
-import { PRESETS, authorKind, draftOf, placeRule, resolve, runSplit, saveDraft } from "../review/run.js";
+import { addAgent, execsOf, host, resetHost, sentTo, setAgent } from "herdr";
+import { PRESETS, authorKind, draftOf, placeRule, resolve, runSplit, saveDraft, splitPlan } from "../review/run.js";
 import { drove, finding } from "./fake/drove.js";
 
 beforeEach(resetHost);
@@ -484,5 +484,27 @@ describe("a new session for a test run", () => {
     await d.tick();
     await d.tick();
     expect(sentTo("author")[0]).toContain("fix every failure of the last run");
+  });
+});
+
+describe("a task that needs several earlier tasks", () => {
+  it("starts only after the tasks in waitsFor merge too", async () => {
+    const d = drove([{}, {}, { after: 1, waitsFor: [2] }], { parallel: 2 });
+    addAgent("slot2");
+    d.now().slots.push({ k: 2, author: "slot2", tab: "tab2", cwd: "/w", worktree: "/w2", root: "/code/aurora", v: 2 });
+    d.set({ state: "approved", pr: 7, merged: 1 }, 1);
+    d.set({ state: "active", step: "write", slot: 2 }, 2);
+    await d.schedule();
+    expect(d.task(3).state).toBe("queued");
+
+    d.set({ state: "approved", pr: 8, merged: 2 }, 2);
+    await d.schedule();
+    expect(d.task(3).state).toBe("active");
+  });
+
+  it("keeps only earlier task numbers from the split", async () => {
+    host.answers.push({ tasks: [{ title: "A" }, { title: "B" }, { title: "C", after: 1, waitsFor: [2, 1, 3, 9, "x"] }] });
+    const tasks = await splitPlan("plan.md", "/code/aurora", undefined, undefined, "The plan.");
+    expect(tasks[2]).toMatchObject({ after: 1, waitsFor: [2] });
   });
 });

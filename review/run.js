@@ -69,6 +69,12 @@ const isOpen = (task) => task.state === "active" || task.state === "needs";
 export const openTasks = (run) => run.tasks.filter(isOpen);
 export const parallelOf = (run) => run.parallel ?? 1;
 
+/** The tasks that must finish before `task` starts: the one it builds on, then `waitsFor`. */
+export const depsOf = (run, task) => [task.after, ...(task.waitsFor ?? [])]
+  .filter(Number.isInteger)
+  .map((n) => run.tasks.find((x) => x.n === n))
+  .filter(Boolean);
+
 /** The author slots, each an agent in a worktree. A drove starts with slot 1 in the person's checkout, until that slot is free. */
 export const slotsOf = (run) => run.slots ?? [{ k: 1, author: run.author, tab: run.tab, cwd: run.cwd, worktree: null }];
 export const slotOf = (run, task) => slotsOf(run).find((s) => s.k === (task.slot ?? 1)) ?? slotsOf(run)[0];
@@ -173,6 +179,7 @@ export async function splitPlan(planPath, cwd, machine, who = ORCHESTRATOR, body
     body: String(t.body ?? ""),
     effort: PRESETS[t.effort] ? t.effort : "standard",
     after: Number.isInteger(t.after) && t.after >= 1 && t.after <= i ? t.after : null,
+    waitsFor: (Array.isArray(t.waitsFor) ? t.waitsFor : []).filter((n) => Number.isInteger(n) && n >= 1 && n <= i && n !== t.after),
   }));
 }
 
@@ -587,8 +594,7 @@ function readyTasks(run) {
   const ready = queued.filter((t) => {
     if (t.checkpoint) return true;
     if (t.after === "all") return run.tasks.every((x) => x.n === t.n || finished(x));
-    const dep = t.after ? run.tasks.find((x) => x.n === t.after) : null;
-    return !dep || finished(dep);
+    return depsOf(run, t).every(finished);
   });
   return [...ready.filter((t) => t.checkpoint), ...ready.filter((t) => !t.checkpoint)];
 }

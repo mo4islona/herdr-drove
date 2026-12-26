@@ -22,9 +22,9 @@ describe("the plan", () => {
     host.answers = [`Here it is:\n\`\`\`json\n${JSON.stringify({ tasks })}\n\`\`\``];
 
     expect(await splitPlan("plan.md", "/code")).toEqual([
-      { n: 1, title: "A", body: "", effort: "standard", after: null },
-      { n: 2, title: "B", body: "b", effort: "deep", after: 1 },
-      { n: 3, title: "C", body: "", effort: "standard", after: null },
+      { n: 1, title: "A", body: "", effort: "standard", after: null, waitsFor: [] },
+      { n: 2, title: "B", body: "b", effort: "deep", after: 1, waitsFor: [] },
+      { n: 3, title: "C", body: "", effort: "standard", after: null, waitsFor: [] },
     ]);
   });
 

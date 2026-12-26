@@ -650,9 +650,11 @@ export async function tickTask(run, n) {
     return;
   }
 
-  // Tasks run the full set at the same time: the template gives each one its own folder on a test machine.
+  // One full test set at a time: several at once overload the shared test machine, and then none of them ends.
+  // startVerify sets the step before its first await, so a second task sees it.
   if (task.step === "verify-wait") {
-    await startVerify(run, task);
+    const verifying = run.tasks.some((t) => t.n !== task.n && t.state === "active" && t.step === "verify");
+    if (!verifying) await startVerify(run, task);
     return;
   }
 

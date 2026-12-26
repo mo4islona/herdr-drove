@@ -170,3 +170,32 @@ describe("a drove note", () => {
     expect(sentTo("author")[0]).not.toContain("undefined");
   });
 });
+
+describe("the full test set", () => {
+  it("runs for one task at a time, so the test machine is not overloaded", async () => {
+    const d = drove([{}, {}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "a" }, 1);
+    d.set({ state: "active", step: "verify-wait", pr: 8, branch: "b" }, 2);
+
+    await d.tick(1);
+    await d.tick(2);
+    expect([d.task(1).step, d.task(2).step]).toEqual(["verify", "verify-wait"]);
+
+    await d.tick(1);
+    d.write("verify.json", { passed: true, summary: "212 passed" }, 1);
+    await d.tick(1);
+    expect(d.task(1).state).toBe("approved");
+
+    await d.tick(2);
+    expect(d.task(2).step).toBe("verify");
+  });
+
+  it("starts when the other task in verify needs the person", async () => {
+    const d = drove([{}, {}]);
+    d.set({ state: "needs", step: "verify", pr: 7, branch: "a" }, 1);
+    d.set({ state: "active", step: "verify-wait", pr: 8, branch: "b" }, 2);
+
+    await d.tick(2);
+    expect(d.task(2).step).toBe("verify");
+  });
+});

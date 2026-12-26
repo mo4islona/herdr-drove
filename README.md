@@ -1,35 +1,51 @@
+<img src="docs/logo.svg" width="72" alt="Herdr Drove logo">
+
 # Herdr Drove
 
-A Herdr mod for cross-model code review, and **Drove**: a long run that takes a plan
-file, splits it into tasks, and drives each task to a merged pull request with an author agent,
-a reviewer agent from another model family, and an orchestrator on top.
+Give Drove a plan and get back merged pull requests. One AI model writes the code, a different one reviews
+it, and you step in only for the decisions that need you. Drove is a mod for [Herdr](https://herdr.dev).
 
-## What it does
+![Drove turns a plan into six tasks, reviews each one and merges the pull requests](docs/drove.gif)
 
-**Review** (tab bar button and command palette)
+## Features
 
-- Reviews the work in the current tab with a reviewer from the other model family
-  (Claude Code reviews Codex, Codex reviews Claude Code).
-- Opens the reviewer in a split next to the author, shows the result, and sends approved findings
-  back to the author.
-- Re-review after fixes, with the earlier findings carried over.
+### Turn a plan into merged pull requests
 
-**Drove** (`Start a drove from a plan`)
+- **Hand over the whole plan.** Paste it or open a file. Drove divides it into small tasks and shows you the
+  list before any work starts.
+- **Get more done at once.** Several tasks move forward together, and the ones that depend on another wait for
+  their turn.
+- **Get a second opinion on every change.** A different model reviews each task, so it can see what the author
+  missed.
+- **Put the care where the risk is.** Give a small change a quick look and a risky one a deep review.
+- **Answer only the questions that matter.** Most disagreements between the author and the reviewer are settled
+  without you. When one is a product choice, you decide with one click.
+- **See why.** Each finding reads like a conversation: what the reviewer found, what the author answered, and
+  how it ended.
+- **Merge with confidence.** The full tests run and conflicts are solved before each merge. If you prefer to
+  merge yourself, Drove leaves the pull requests open.
+- **Know where things stand.** One panel shows what is done, what is in progress and what waits for you.
+- **Step in at any time.** Open any agent and watch it work, or pause the drove.
+- **Choose your models.** Pick who writes, who reviews and who makes the decisions.
 
-1. The orchestrator splits a plan file into tasks, each with an effort (Quick, Standard, Deep) and an
-   optional dependency on an earlier task.
-2. Each task becomes one draft PR. The author writes it; a fresh reviewer reviews it; the
-   orchestrator reads the review and decides: approve, fix, or arbitrate.
+### Review a single pull request
+
+- **Start a review in one click** for the work in front of you.
+- **Read the findings first.** Nothing goes back to the author until you approve it.
+- **Check the fixes.** The same reviewer looks again and tells you what is fixed and what is still open.
+
+## How a drove works
+
+1. The orchestrator splits the plan into tasks, each with an effort and an optional dependency on an
+   earlier task.
+2. The author writes the task and opens a draft PR. A fresh reviewer reviews it. The orchestrator reads the
+   review and decides: approve, fix, or arbitrate.
 3. Disputes and the round limit go to the orchestrator as an arbiter first. Only findings that the
    code cannot settle reach you.
 4. Minor findings (reuse, comment, nit) get one fix with no new round.
 5. Before the merge, the author merges the base into the branch and runs the full test set once.
    A merge conflict sends the task back to that step.
 6. Approved PRs are squash-merged, and tasks that depend on them start.
-
-Up to N tasks run at once (default 3). Each extra slot is an author agent in its own git worktree,
-in its own tab. The panel next to the author shows progress, the task in work, links to the PR and
-agents, and the decisions that need you. A click on a task shows its details.
 
 ## Requirements
 
@@ -38,6 +54,23 @@ agents, and the decisions that need you. A click on a task shows its details.
 - `claude` CLI (the orchestrator runs `claude -p`) and `codex`, for the two model families.
 
 ## Install
+
+Tell your agent in Herdr:
+
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: github.com/mo4islona/herdr-drove (copy review/ to mods/review/)
+```
+
+Or run this command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mo4islona/herdr-drove/main/install.sh | sh
+```
+
+This puts the mod in `~/.config/herdr-app/mods/review`. To update, move that
+folder out of `mods/` and run the command again.
+
+To work on the mod, clone the repo and link it:
 
 ```sh
 ./install.sh          # links review/ to ~/.config/herdr-app/mods/review
@@ -78,3 +111,7 @@ The prompts are the `*.md` templates in `review/`. `run-*.md` are the drove temp
 - Worktrees live in `<repo parent>/.herdr-worktrees/<repo>-s<k>` and are removed when the drove ends.
   Each slot gets its own `CARGO_TARGET_DIR` inside its worktree.
 - Agents may ask to trust a new worktree folder. The drove never answers that prompt; it notifies you.
+
+## License
+
+[MIT](LICENSE)

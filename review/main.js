@@ -32,6 +32,7 @@ const NOTES = {
 };
 
 const POLL_MS = 3000;
+const PILL_GAP = 6;
 const GRACE_MS = 15000;
 const LATE_MS = 20000;
 
@@ -305,10 +306,11 @@ class Button {
   }
 
   // The block takes only the width of the button. Its size reports the block, not the button, so the width comes from the text.
-  fitBlock(text, cx, iconWidth = 14) {
+  fitBlock(buttons, cx) {
     if (checking()) return;
 
-    const px = Math.ceil(16 + iconWidth + 5 + textWidth(text) + 10 + 4);
+    const pills = buttons.reduce((sum, b) => sum + 16 + b.iconWidth + 5 + textWidth(b.text), 0);
+    const px = Math.ceil(pills + PILL_GAP * (buttons.length - 1) + 10 + 4);
     if (px === this.blockPx) return;
 
     this.blockPx = px;
@@ -366,30 +368,38 @@ class Button {
     }
 
     const tabRun = this.runOfTab();
-    const draft = draftOf(tab);
+    const draftButton = this.draftButton(draftOf(tab), t);
     let iconWidth = 14;
     if (tabRun) ({ text, icon, action, accent, iconWidth = 14 } = this.runButton(tabRun, spinner, t));
-    else if (draft?.status === "requested" || draft?.status === "splitting") {
-      text = "Splitting the plan";
-      icon = spinner;
-      action = () => this.openNewRun();
-    } else if (draft?.status === "ready") {
-      text = "Plan ready";
-      accent = true;
-      action = () => this.openNewRun();
-    }
+    else if (draftButton) ({ text, icon, action, accent } = draftButton);
 
+    // A tab with a drove can also have a draft of the next one; it gets its own pill, so it stays reachable.
+    const buttons = [tabRun ? draftButton : null, { text, icon, action, accent, iconWidth }].filter(Boolean);
+    this.fitBlock(buttons, cx);
+
+    return h_flex().size_full().pr(10).gap(PILL_GAP).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
+      .children(buttons.map((b, i) => this.pill(`review-button-${i}`, b, t)));
+  }
+
+  draftButton(draft, t) {
+    const action = () => this.openNewRun();
+    if (draft?.status === "requested" || draft?.status === "splitting") {
+      const spinner = svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900);
+      return { text: "Splitting the plan", icon: spinner, action, accent: false, iconWidth: 14 };
+    }
+    if (draft?.status === "ready") {
+      return { text: "Plan ready", icon: svg("mods/review/icons/drove.svg").size(14), action, accent: true, iconWidth: 14 };
+    }
+    return null;
+  }
+
+  pill(id, { text, icon, action, accent }, t) {
     const stop = (_e, cx) => cx.stop_propagation();
-    const pill = h_flex().id("review-button").h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12)
+    return h_flex().id(id).h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12)
       .bg(accent ? t.accent : t.chrome).text_color(accent ? t.accent_foreground : t.muted)
       .hover((s) => s.bg(accent ? t.accent : t.hover).text_color(accent ? t.accent_foreground : t.foreground))
       .on_mouse_down("left", stop).on_click(action)
       .child(icon).child(text);
-
-    this.fitBlock(text, cx, iconWidth);
-
-    return h_flex().size_full().pr(10).items_center().justify_end().bg(t.chrome).border_b(1).border_color(t.border)
-      .child(pill);
   }
 }
 

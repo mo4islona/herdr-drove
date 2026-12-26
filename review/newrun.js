@@ -15,6 +15,46 @@ const DEFAULT_EFFORT = "medium";
 // The roles of the last drove, so a new drove starts with the same choices.
 const LAST_ROLES = "review.drove-roles";
 const SETTINGS_WIDTH = 400;
+const STEPS_SHOWN = 6;
+
+// What the orchestrator did so far, from its `stream-json` log: the tools it ran and the task titles it wrote.
+function splitActivity(stream, cwd) {
+  const steps = [];
+  let text = "";
+  let writing = false;
+
+  for (const line of (stream ?? "").split("\n")) {
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+
+    if (e.type === "assistant") {
+      for (const block of e.message?.content ?? []) {
+        if (block.type === "tool_use") steps.push(toolStep(block, cwd));
+      }
+    }
+    const delta = e.type === "stream_event" ? e.event?.delta : null;
+    if (delta?.type === "text_delta") {
+      text += delta.text;
+      writing = true;
+    }
+    if (e.type === "stream_event" && e.event?.type === "content_block_start" && e.event.content_block?.type === "tool_use") writing = false;
+  }
+
+  const titles = [...text.matchAll(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\"/g, '"'));
+  return { steps, titles, writing };
+}
+
+function toolStep({ name, input = {} }, cwd) {
+  const path = (p) => (p?.startsWith(`${cwd}/`) ? p.slice(cwd.length + 1) : p);
+  if (name === "Read") return `Reads ${path(input.file_path)}`;
+  if (name === "Grep") return `Searches for "${input.pattern}"`;
+  if (name === "Glob") return `Looks for ${input.pattern}`;
+  return name;
+}
 
 /** The New drove dialog: settings on the left, the plan or its tasks on the right.
  *  Its work is a draft in shared state, so closing the dialog loses nothing and the split goes on. */
@@ -49,8 +89,15 @@ export class NewRun {
     // The draft keeps the text, so a closed dialog loses no paste.
     this.planBox.on("blur", () => saveDraft(this.source.tab, { source: this.source, planBody: this.planBox.value(), planName: this.planName }));
 
+    this.activity = { steps: [], titles: [], writing: false };
     cx.timer.every(1000, (cx) => {
-      if (this.splitting()) cx.notify();
+      if (!this.splitting()) return;
+      cx.notify();
+      const log = this.draft()?.log;
+      if (log) cx.spawn(async (cx) => {
+        this.activity = splitActivity(await readTextFile(log).catch(() => null), this.source.cwd);
+        cx.notify();
+      });
     });
 
     cx.spawn(async (cx) => {
@@ -375,12 +422,24 @@ export class NewRun {
   progress() {
     const t = theme();
     const seconds = Math.round((Date.now() - (this.draft()?.started ?? Date.now())) / 1000);
+    const { steps, titles, writing } = this.activity;
+    const now = writing ? "Writes the tasks" : (steps.at(-1) ?? "Reads the plan");
+    const done = writing ? steps : steps.slice(0, -1);
 
-    return v_flex().flex_1().items_center().justify_center().gap(10).p(24)
-      .child(h_flex().gap(10).items_center()
-        .child(svg("mods/workspace-chrome/spinner.svg").size(16).text_color(t.working).spin(900))
-        .child(div().text_size(14).font_medium().child(`${optionText(this.orchestrator ?? { label: ORCHESTRATOR.label })} splits the plan · ${seconds} s`)))
-      .child(div().text_size(13).text_color(t.muted).child("You can close this dialog. The tab bar button shows when the tasks are ready."));
+    const step = (text, i) => div().id(`nr-step-${i}`).truncate().text_size(12.5).text_color(t.dim).child(text);
+    const title = (text, i) => h_flex().id(`nr-new-${i}`).gap(10).px(12).py(7).border_b(1).border_color(t.border)
+      .child(div().w(22).flex_none().text_size(12.5).text_color(t.dim).child(String(i + 1)))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).child(text));
+
+    return v_flex().id("nr-progress").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(v_flex().gap(6).px(16).py(14).border_b(1).border_color(t.border)
+        .children(done.slice(-STEPS_SHOWN).map(step))
+        .child(h_flex().gap(8).items_center()
+          .child(svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.working).spin(900))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).child(now))
+          .child(div().flex_none().text_size(12.5).text_color(t.dim)
+            .child(`${optionText(this.orchestrator ?? { label: ORCHESTRATOR.label })} · ${seconds} s`))))
+      .children(titles.map(title));
   }
 
   taskRow(task) {
@@ -452,7 +511,7 @@ export class NewRun {
       .when(Boolean(error), (el) => el.child(div().text_size(13).text_color(t.blocked).child(error)))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(12.5).text_color(t.muted).child(summary))
-        .child(button("nr-close", "Close", {}, () => this.close()))
+        .child(button("nr-close", this.draft() ? "Hide" : "Close", {}, () => this.close()))
         .when(Boolean(this.draft()), (el) => el.child(button("nr-discard", "Discard", {}, () => this.discard())))
         .child(primary));
   }

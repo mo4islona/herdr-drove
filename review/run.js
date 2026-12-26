@@ -78,7 +78,8 @@ function log(run, task, kind, text) {
 
 // `dirs`: folders outside `cwd` that it may read, such as the run's review files.
 // `who`: the drove's orchestrator model, ORCHESTRATOR when the drove has none of its own.
-async function orchestrate(name, vars, cwd, dirs = [], who = ORCHESTRATOR) {
+// `log`: a file that gets the event stream while the call runs, so a view can show the progress.
+async function orchestrate(name, vars, cwd, dirs = [], who = ORCHESTRATOR, log = null) {
   const prompt = await template(name, vars);
   const args = [
     "-p", prompt,
@@ -86,14 +87,18 @@ async function orchestrate(name, vars, cwd, dirs = [], who = ORCHESTRATOR) {
     "--model", who.model,
     "--effort", who.effort ?? ORCHESTRATOR.effort,
     "--no-session-persistence",
-    "--output-format", "text",
+    ...(log ? ["--output-format", "stream-json", "--verbose", "--include-partial-messages"] : ["--output-format", "text"]),
     "--disallowedTools", "Bash Edit Write NotebookEdit WebFetch WebSearch",
   ];
-  const res = await exec("claude", args, { cwd, timeout: ORCHESTRATOR_TIMEOUT_MS });
+  // exec gives the output only at the end, so the stream goes to a file.
+  const res = log
+    ? await exec("sh", ["-c", 'claude "$@" < /dev/null > "$0"', log, ...args], { cwd, timeout: ORCHESTRATOR_TIMEOUT_MS })
+    : await exec("claude", args, { cwd, timeout: ORCHESTRATOR_TIMEOUT_MS });
   if (res.code !== 0) throw new Error(res.stderr.trim() || `The orchestrator failed (${name})`);
+  const text = log ? resultOf(await readTextFile(log)) : res.stdout;
 
   // The model can wrap the JSON in a code fence or a sentence.
-  const json = res.stdout.match(/\{[\s\S]*\}/)?.[0];
+  const json = text.match(/\{[\s\S]*\}/)?.[0];
   if (!json) throw new Error(`The orchestrator gave no JSON (${name})`);
   return JSON.parse(json);
 }
@@ -119,10 +124,12 @@ export function dropDraft(tab) {
 /** Runs a requested split. The Button calls it, so the split goes on when the dialog closes. */
 export async function runSplit(tab) {
   const draft = draftOf(tab);
-  saveDraft(tab, { status: "splitting", started: Date.now(), error: null });
+  const log = `${DIR}/split-${tab}.jsonl`;
+  saveDraft(tab, { status: "splitting", started: Date.now(), error: null, log });
 
   try {
-    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine, draft.orchestrator ?? ORCHESTRATOR, draft.planBody);
+    await exec("mkdir", ["-p", DIR]);
+    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine, draft.orchestrator ?? ORCHESTRATOR, draft.planBody, log);
     if (!draftOf(tab)) return;
     if (tasks.length === 0) throw new Error("The orchestrator found no tasks in the plan.");
     saveDraft(tab, { status: "ready", tasks, finished: Date.now() });
@@ -146,11 +153,11 @@ export function planTitle(text, name) {
 
 /** Splits a plan into tasks with a suggested effort each. */
 // `body`: a pasted plan, in place of the file at `planPath`.
-export async function splitPlan(planPath, cwd, machine, who = ORCHESTRATOR, body = null) {
+export async function splitPlan(planPath, cwd, machine, who = ORCHESTRATOR, body = null, log = null) {
   const plan = body ?? await readTextFile(planPath.startsWith("/") ? planPath : `${cwd}/${planPath}`, { on: machine });
   if (!plan) throw new Error(`No plan at ${planPath}`);
 
-  const out = await orchestrate("run-plan", { plan }, cwd, [], who);
+  const out = await orchestrate("run-plan", { plan }, cwd, [], who, log);
   return (out.tasks ?? []).map((t, i) => ({
     n: i + 1,
     title: String(t.title),
@@ -188,6 +195,21 @@ async function newSession(terminal, command) {
 
   // The new session takes a prompt only after its screen settles.
   await exec("sleep", ["3"]);
+}
+
+// The final answer in a `stream-json` log.
+function resultOf(stream) {
+  const events = (stream ?? "").split("\n").filter(Boolean).map((line) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return null;
+    }
+  });
+  const result = [...events].reverse().find((e) => e?.type === "result");
+  if (!result) throw new Error("The orchestrator stopped with no answer.");
+  if (result.is_error) throw new Error(String(result.result ?? "The orchestrator failed."));
+  return String(result.result ?? "");
 }
 
 // `task.reviewerSwap`: a reviewer that the person chose for this task only.

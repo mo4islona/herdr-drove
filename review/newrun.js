@@ -503,7 +503,13 @@ export class NewRun {
       .child(v_flex().gap(4)
         .child(h_flex().gap(8).items_center()
           .child(svg("mods/review/icons/drove.svg").size(17).text_color(t.muted))
-          .child(div().text_size(16).font_semibold().child("New drove")))
+          .child(div().text_size(16).font_semibold().child("New drove"))
+          .child(div().flex_1())
+          .child(div().id("nr-minimize").size(28).flex_none().flex().items_center().justify_center().rounded(6)
+            .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(this.draft() ? "Minimize. The draft and the split stay." : "Close")
+            .on_click(() => this.close())
+            .child(svg("mods/workspace-chrome/minus.svg").size(16))))
         .child(div().text_size(13).text_color(t.muted).child("Each task of the plan becomes a PR that a reviewer from another model reviews.")))
       .child(h_flex().flex_1().min_h(0).gap(20).items_stretch()
         .child(this.settings())
@@ -511,7 +517,6 @@ export class NewRun {
       .when(Boolean(error), (el) => el.child(div().text_size(13).text_color(t.blocked).child(error)))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(12.5).text_color(t.muted).child(summary))
-        .child(button("nr-close", this.draft() ? "Hide" : "Close", {}, () => this.close()))
         .when(Boolean(this.draft()), (el) => el.child(button("nr-discard", "Discard", {}, () => this.discard())))
         .child(primary));
   }

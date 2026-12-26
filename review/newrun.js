@@ -101,6 +101,11 @@ export class NewRun {
     });
 
     cx.spawn(async (cx) => {
+      this.base = await this.baseBranch().catch(() => null);
+      cx.notify();
+    });
+
+    cx.spawn(async (cx) => {
       this.list = await reviewers(this.source.machine);
       this.restore();
       cx.notify();
@@ -343,11 +348,25 @@ export class NewRun {
     return openTab(src.space, "Drove · author", src.cwd, reviewerArgv(agent, model?.id, this.effortOf("author")));
   }
 
+  // The repo's default branch, not the checked-out one: a checked-out feature branch can be merged and gone before the drove ends.
+  async baseBranch() {
+    const src = this.source;
+    const git = (args) => exec("git", args, { cwd: src.cwd, on: src.machine });
+
+    const head = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+    if (head.code === 0 && head.stdout.trim()) return head.stdout.trim().replace(/^origin\//, "");
+
+    const gh = await exec("gh", ["repo", "view", "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"], { cwd: src.cwd, on: src.machine });
+    if (gh.code === 0 && gh.stdout.trim()) return gh.stdout.trim();
+
+    const branch = await git(["branch", "--show-current"]);
+    return branch.stdout.trim() || null;
+  }
+
   async launch() {
     const src = this.source;
-    const branch = await exec("git", ["branch", "--show-current"], { cwd: src.cwd, on: src.machine });
-    const base = branch.stdout.trim();
-    if (!base) throw new Error("The folder has no checked-out branch.");
+    const base = this.base ?? await this.baseBranch();
+    if (!base) throw new Error("The repo has no default branch.");
 
     const { terminal, tab } = await this.authorTerminal();
     const a = this.author.agent;
@@ -493,7 +512,8 @@ export class NewRun {
     const error = this.error ?? this.draft()?.error;
     const hasTasks = Boolean(this.tasks?.length) && !splitting;
     const agentsReady = Boolean(this.author && this.reviewer && this.orchestrator);
-    const summary = hasTasks ? `${this.tasks.length} PRs · ${this.parallel()} at once` : "";
+    const into = this.base ? ` into ${this.base}` : "";
+    const summary = hasTasks ? `${this.tasks.length} PRs${into} · ${this.parallel()} at once` : "";
 
     const primary = hasTasks
       ? button("nr-start", this.starting ? "Starting…" : "Start the drove", { primary: true, enabled: agentsReady && !this.starting }, (_e, cx) => this.start(cx))

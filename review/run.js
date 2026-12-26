@@ -36,6 +36,8 @@ const KEY = "review.runs";
 const READY_TIMEOUT_MS = 600000;
 const ORCHESTRATOR_TIMEOUT_MS = 600000;
 const STALL_GRACE_MS = 30000;
+/** How many tasks of a drove run the full test set at once. */
+const VERIFY_LIMIT = 2;
 
 /** Every run, also finished ones, until the person closes its panel. */
 export const runs = () => shared(KEY) ?? [];
@@ -650,11 +652,11 @@ export async function tickTask(run, n) {
     return;
   }
 
-  // One full test set at a time: several at once overload the shared test machine, and then none of them ends.
-  // startVerify sets the step before its first await, so a second task sees it.
+  // Many full test sets at once overload the shared test machine, and then none of them ends.
+  // startVerify sets the step before its first await, so the next task counts it.
   if (task.step === "verify-wait") {
-    const verifying = run.tasks.some((t) => t.n !== task.n && t.state === "active" && t.step === "verify");
-    if (!verifying) await startVerify(run, task);
+    const verifying = run.tasks.filter((t) => t.n !== task.n && t.state === "active" && t.step === "verify").length;
+    if (verifying < VERIFY_LIMIT) await startVerify(run, task);
     return;
   }
 

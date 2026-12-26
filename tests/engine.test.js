@@ -172,30 +172,29 @@ describe("a drove note", () => {
 });
 
 describe("the full test set", () => {
-  it("runs for one task at a time, so the test machine is not overloaded", async () => {
-    const d = drove([{}, {}]);
-    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "a" }, 1);
-    d.set({ state: "active", step: "verify-wait", pr: 8, branch: "b" }, 2);
+  it("runs for two tasks at a time, so the test machine is not overloaded", async () => {
+    const d = drove([{}, {}, {}]);
+    for (const n of [1, 2, 3]) d.set({ state: "active", step: "verify-wait", pr: 6 + n, branch: `b${n}` }, n);
 
-    await d.tick(1);
-    await d.tick(2);
-    expect([d.task(1).step, d.task(2).step]).toEqual(["verify", "verify-wait"]);
+    for (const n of [1, 2, 3]) await d.tick(n);
+    expect([1, 2, 3].map((n) => d.task(n).step)).toEqual(["verify", "verify", "verify-wait"]);
 
     await d.tick(1);
     d.write("verify.json", { passed: true, summary: "212 passed" }, 1);
     await d.tick(1);
     expect(d.task(1).state).toBe("approved");
 
-    await d.tick(2);
-    expect(d.task(2).step).toBe("verify");
+    await d.tick(3);
+    expect(d.task(3).step).toBe("verify");
   });
 
-  it("starts when the other task in verify needs the person", async () => {
-    const d = drove([{}, {}]);
+  it("does not count a task in verify that needs the person", async () => {
+    const d = drove([{}, {}, {}]);
     d.set({ state: "needs", step: "verify", pr: 7, branch: "a" }, 1);
-    d.set({ state: "active", step: "verify-wait", pr: 8, branch: "b" }, 2);
+    d.set({ state: "active", step: "verify", pr: 8, branch: "b" }, 2);
+    d.set({ state: "active", step: "verify-wait", pr: 9, branch: "c" }, 3);
 
-    await d.tick(2);
-    expect(d.task(2).step).toBe("verify");
+    await d.tick(3);
+    expect(d.task(3).step).toBe("verify");
   });
 });

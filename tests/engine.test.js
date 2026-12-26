@@ -345,3 +345,40 @@ describe("the worktree rule", () => {
     expect(sentTo(d.task().reviewer)[0]).toContain("Do not run `git worktree add`");
   });
 });
+
+describe("a failed test run", () => {
+  async function failedVerify() {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify", pr: 7, branch: "b", wait: { terminal: "author", file: d.file("verify.json"), turn: 0, since: 0 } });
+    d.write("verify.json", { passed: false, summary: "checker::limits timed out." });
+    await d.tick();
+    return d;
+  }
+
+  it("asks the person, with the author's summary", async () => {
+    const d = await failedVerify();
+    expect(d.task().state).toBe("needs");
+    expect(d.task().needs).toMatchObject({ reason: "tests", summary: "The full test set failed: checker::limits timed out." });
+  });
+
+  it("lets the author fix every failure of the last run on Fix the failures", async () => {
+    const d = await failedVerify();
+    await resolve(d.now(), d.task(), "fix");
+    expect(d.task()).toMatchObject({ state: "active", step: "verify-wait" });
+
+    await d.tick();
+    const text = d.task().outbox.text;
+    expect(text).toContain("fix every failure of the last run and any merge conflict, also when this PR did not cause them");
+    expect(text).toContain("checker::limits timed out.");
+    expect(d.task().fixAll).toBeNull();
+  });
+
+  it("keeps the usual rule on Run the tests again", async () => {
+    const d = await failedVerify();
+    await resolve(d.now(), d.task(), "retry");
+    await d.tick();
+    const text = d.task().outbox.text;
+    expect(text).toContain("If a test fails because of this PR or the merge");
+    expect(text).not.toContain("fix every failure");
+  });
+});

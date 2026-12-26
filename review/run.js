@@ -411,8 +411,13 @@ async function approve(run, task, how) {
   if (!run.merge) log(run, task, "approved", how);
 }
 
+const FIX_OWN = "If a test fails because of this PR or the merge, fix the cause with the smallest change. Commit, push, and run the failed tests again. Do not change code that no failed test asks for.";
+
+// The person chose "Fix the failures": the author also fixes failures that this PR did not cause.
+const fixAllRule = (last) => `The person asks you to fix every failure of the last run and any merge conflict, also when this PR did not cause them. The last run: ${last} Find the cause of each failure first. A timeout under load is not a cause: run that test again alone. Fix each real cause with the smallest change. Commit, push, and run the failed tests again.`;
+
 async function startVerify(run, task) {
-  updateTask(run.id, task.n, { step: "verify" });
+  updateTask(run.id, task.n, { step: "verify", fixAll: null });
 
   // An old result file from a failed attempt must not count as this one.
   const file = fileOf(run, task, "verify.json");
@@ -421,7 +426,8 @@ async function startVerify(run, task) {
   const scope = run.checkEvery
     ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
-  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope });
+  const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope, fixRule });
   queue(run, task, authorOf(run, task), text, file);
 }
 
@@ -827,7 +833,8 @@ async function advance(run, task) {
       updateTask(run.id, task.n, { verified: true, wait: null });
       await approve(runById(run.id), { ...task, verified: true }, task.approval ?? summary);
     } else {
-      needYou(run, task, "tests", `The full test set failed: ${summary}`);
+      const what = run.checkEvery ? "The tests failed" : "The full test set failed";
+      needYou(run, task, "tests", `${what}: ${summary}`);
     }
     return;
   }
@@ -872,6 +879,12 @@ export async function resolve(run, task, action, note = "") {
   if (action === "leave") {
     updateTask(run.id, task.n, { state: "approved", needs: null, mergeLeft: true });
     log(run, task, "you", "The PR stays open");
+    return;
+  }
+
+  if (action === "fix") {
+    updateTask(run.id, task.n, { ...resume, step: "verify-wait", fixAll: task.needs?.summary ?? "it failed." });
+    log(run, task, "you", "Fix the failures");
     return;
   }
 

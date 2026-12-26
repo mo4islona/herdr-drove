@@ -26,8 +26,8 @@ const STEP_TEXT = {
   review: "The reviewer reviews",
   decide: "The orchestrator decides",
   fix: "The author fixes the findings",
-  "verify-wait": "Approved · waits for the full test set",
-  verify: "Approved · the author updates the branch and runs the full test set",
+  "verify-wait": "Approved · waits for a test run",
+  verify: "Approved · the author updates the branch and runs the tests",
 };
 
 const NEEDS_ACTIONS = {
@@ -35,7 +35,7 @@ const NEEDS_ACTIONS = {
   limit: [["more", "One more round", true], ["author", "Approve as is"], ["skip", "Skip"]],
   stalled: [["retry", "Send again", true], ["skip", "Skip"]],
   closed: [["retry", "Send again", true], ["skip", "Skip"]],
-  tests: [["retry", "Run the tests again", true], ["force", "Merge anyway"], ["skip", "Skip"]],
+  tests: [["fix", "Fix the failures", true], ["retry", "Run the tests again"], ["force", "Merge anyway"], ["skip", "Skip"]],
   merge: [["merge", "Merge again", true], ["merged", "I merged it"], ["leave", "Leave it open"]],
 };
 

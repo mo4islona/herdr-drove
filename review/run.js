@@ -423,7 +423,10 @@ async function startVerify(run, task) {
   const file = fileOf(run, task, "verify.json");
   await exec("rm", ["-f", file], { on: run.machine });
   const conflict = task.syncs ? `GitHub reports a merge conflict with \`${run.base}\`, so this step is required.` : "";
-  const scope = run.checkEvery
+  // After a merge conflict the tests passed once already: only the merge is new.
+  const scope = task.syncs
+    ? "The tests of this PR passed before the merge conflict. Run only the tests that cover the files with conflicts, also the tests of code that calls them. Do not run the full test set."
+    : run.checkEvery
     ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
   await freeBranch(run, task);
@@ -739,7 +742,9 @@ export async function tickTask(run, n) {
   // startVerify sets the step before its first await, so the next task counts it.
   if (task.step === "verify-wait") {
     const verifying = run.tasks.filter((t) => t.n !== task.n && t.state === "active" && t.step === "verify").length;
-    if (verifying < (run.verifyLimit ?? Infinity)) await startVerify(run, task);
+    // A run after a merge conflict is short, and the base moves on while it waits, so it does not wait in line.
+    const limit = task.syncs ? Infinity : run.verifyLimit ?? Infinity;
+    if (verifying < limit) await startVerify(run, task);
     return;
   }
 

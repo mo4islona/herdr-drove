@@ -418,3 +418,26 @@ describe("a failed test run", () => {
     expect(text).not.toContain("fix every failure");
   });
 });
+
+describe("a run after a merge conflict", () => {
+  it("does not wait in the test run line, and runs only the tests of the conflict", async () => {
+    const d = drove([{}, {}, {}], { verifyLimit: 2 });
+    d.set({ state: "active", step: "verify", pr: 7, branch: "a" }, 1);
+    d.set({ state: "active", step: "verify", pr: 8, branch: "b" }, 2);
+    d.set({ state: "active", step: "verify-wait", pr: 9, branch: "c", syncs: 1 }, 3);
+
+    await d.tick(3);
+    expect(d.task(3).step).toBe("verify");
+    expect(d.task(3).outbox.text).toContain("Run only the tests that cover the files with conflicts");
+    expect(d.task(3).outbox.text).not.toContain("Run the full test set");
+  });
+});
+
+describe("a test that fails on the base too", () => {
+  it("does not fail the PR", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    expect(d.task().outbox.text).toContain("A test that fails on `origin/main` in the same way is not a failure of this PR");
+  });
+});

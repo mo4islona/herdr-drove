@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { execsOf, host, resetHost, sentTo, setAgent } from "herdr";
-import { PRESETS, draftOf, resolve, runSplit, saveDraft } from "../review/run.js";
+import { PRESETS, draftOf, placeRule, resolve, runSplit, saveDraft } from "../review/run.js";
 import { drove, finding } from "./fake/drove.js";
 
 beforeEach(resetHost);
@@ -327,11 +327,17 @@ describe("the clean-up after a task", () => {
 });
 
 describe("the worktree rule", () => {
-  it("tells authors and reviewers not to add worktrees", async () => {
+  it("tells a slot with a worktree to stay in it", () => {
+    expect(placeRule({ worktree: "/w/s2" })).toContain("do not run `git worktree add`");
+    expect(placeRule({ worktree: null })).toContain("Do the task in a separate worktree");
+  });
+
+  it("keeps slot 1 off the person's checkout, and reviewers out of new worktrees", async () => {
     const d = drove([{}]);
     await d.schedule();
     await d.tick();
-    expect(sentTo("author")[0]).toContain("do not run `git worktree add`");
+    expect(sentTo("author")[0]).toContain("This folder is the person's own checkout: do not switch its branch");
+    expect(sentTo("author")[0]).not.toContain("Switch branches in the current folder");
 
     d.write("write.json", { pr: 7, branch: "b" });
     await d.tick();

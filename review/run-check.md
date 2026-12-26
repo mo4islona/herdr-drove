@@ -1,6 +1,6 @@
 Task {{n}} of a review run: **run the full test set**. These tasks merged into `{{base}}` since the last full run: {{covers}}.
 
-You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder.
+{{place}}
 
 1. Run `git fetch`, then create a new branch from `{{from}}`. Name it `check-{{n}}`.
 2. Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`). When the notes name a test server, use it. Other tasks run tests at the same time: on a shared test machine, use a folder of your own, `{{folder}}`, for the repo copy, the logs and any database.

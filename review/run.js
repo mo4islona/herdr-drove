@@ -228,6 +228,11 @@ const prVars = (task) => ({ pr: String(task.pr), branch: task.branch });
 // The drove id keeps the test folders of two droves on one test machine apart, so a clean-up knows whose they are.
 export const testFolder = (run, task) => `${run.id}-task-${task.n}`;
 
+// Slot 1 works in the person's own checkout, which can hold their uncommitted work.
+export const placeRule = (slot) => (slot?.worktree
+  ? "You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder."
+  : "This folder is the person's own checkout: do not switch its branch, and do not change, stash or commit its uncommitted files. Do the task in a separate worktree.");
+
 // A task with no `after` field comes from a run before dependencies: it stacks on the last approved task.
 function baseOf(run, task) {
   if (task.after === undefined) {
@@ -293,9 +298,9 @@ async function startTask(run, task, slot = slotOf(run, task)) {
   }
 
   const text = task.checkpoint
-    ? await template("run-check", { n: String(task.n), folder: testFolder(run, task), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
+    ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
     : await template("run-write", {
-      n: String(task.n), folder: testFolder(run, task), total: String(run.tasks.length), title: task.title, body,
+      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), total: String(run.tasks.length), title: task.title, body,
       base, from, file: fileOf(run, task, "write.json"),
     });
 
@@ -385,7 +390,7 @@ async function startFix(run, task, ids, note = "", who = "The person") {
     : "";
 
   const text = await template("run-fix", {
-    ...prVars(task), n: String(task.n), folder: testFolder(run, task), review: fileOf(run, task, `r${task.round}.md`),
+    ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), review: fileOf(run, task, `r${task.round}.md`),
     ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
   });
   updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional, ...droppedIds] } });
@@ -416,7 +421,7 @@ async function startVerify(run, task) {
   const scope = run.checkEvery
     ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
-  const text = await template("run-verify", { ...prVars(task), n: String(task.n), folder: testFolder(run, task), base: run.base, conflict, file, scope });
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope });
   queue(run, task, authorOf(run, task), text, file);
 }
 

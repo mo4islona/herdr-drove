@@ -1,6 +1,6 @@
 The reviewer approved pull request #{{pr}} (branch `{{branch}}`). Before the merge, bring the branch up to date and run its tests.
 
-You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder.
+{{place}}
 
 1. Run `git fetch origin` and merge `origin/{{base}}` into the branch. If a conflict comes, resolve it so that both changes keep their behavior. Commit and push. {{conflict}}
 2. {{scope}} When the notes name a test server, use it. Other tasks run tests at the same time: on a shared test machine, use a folder of your own, `{{folder}}`, for the repo copy, the logs and any database, also when the notes name one shared folder.

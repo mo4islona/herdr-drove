@@ -1,6 +1,6 @@
 Task {{n}} of {{total}} of a review run: **{{title}}**
 
-You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder.
+{{place}}
 
 {{body}}
 

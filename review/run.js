@@ -183,8 +183,12 @@ async function deliver(run, task) {
     updateTask(run.id, task.n, { outbox: { terminal, text, file } });
   }
 
+  // `run.note`: a rule that the person gave the drove after its start, for every agent.
+  const note = runById(run.id)?.note;
+  const prompt = note ? `${text}\n\n${note}` : text;
+
   const turn = turnAfterSend(terminal);
-  await sendText(terminal, text, file);
+  await sendText(terminal, prompt, file);
   updateTask(run.id, task.n, { outbox: null, wait: { terminal, file, turn, since: Date.now() } });
 }
 
@@ -356,25 +360,30 @@ async function openTaskReviewer(run, task) {
   return splitPane(author, "right", `Review · task ${task.n}`, reviewerArgvFor(run, task));
 }
 
-// The author also answers the open findings that do not block, so no finding stays without an answer.
-// A finding that the arbiter dropped is not sent again.
+// The author answers every open finding, so no finding stays without an answer.
+// A finding that the arbiter dropped gets a rejection with the arbiter's reason; else the reviewer keeps it open and it blocks again.
 async function startFix(run, task, ids, note = "", who = "The person") {
   const reply = fileOf(run, task, `r${task.round}-reply.json`);
   const fresh = runById(run.id)?.tasks.find((t) => t.n === task.n) ?? task;
   const review = await readJson(fileOf(run, task, `r${task.round}.json`), run.machine);
-  const dropped = new Set((fresh.decision?.rulings ?? []).filter((r) => r.ruling === "author").map((r) => r.id));
-  const optional = (review?.findings ?? [])
-    .filter((f) => (f.status === "new" || f.status === "kept") && !ids.includes(f.id) && !dropped.has(f.id))
-    .map((f) => f.id);
+  const open = (review?.findings ?? []).filter((f) => (f.status === "new" || f.status === "kept") && !ids.includes(f.id)).map((f) => f.id);
+
+  const dropped = (fresh.decision?.rulings ?? []).filter((r) => r.ruling === "author" && open.includes(r.id));
+  const droppedIds = dropped.map((r) => r.id);
+  const optional = open.filter((id) => !droppedIds.includes(id));
+
   const optionalText = optional.length
     ? `These findings do not block the task: ${optional.join(", ")}. Fix each one when the fix is small. Otherwise reject it with a reason. Answer them in the same JSON.`
+    : "";
+  const droppedText = dropped.length
+    ? `The arbiter dropped these findings, so do not fix them. Reject each one in the same JSON, with the arbiter's reason: ${dropped.map((r) => `${r.id}: ${r.reason}`).join(" ")}`
     : "";
 
   const text = await template("run-fix", {
     ...prVars(task), n: String(task.n), review: fileOf(run, task, `r${task.round}.md`),
-    ids: ids.join(", "), optional: optionalText, note: note ? `${who} decided: ${note}` : "", reply,
+    ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
   });
-  updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional] } });
+  updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional, ...droppedIds] } });
   queue(run, task, authorOf(run, task), text, reply);
 }
 
@@ -709,7 +718,12 @@ async function backgroundWork(terminal) {
 
 async function advance(run, task) {
   if (task.step === "write") {
-    const out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    let out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    // The author can still be writing the file.
+    if (!out?.pr) {
+      await exec("sleep", ["3"]);
+      out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    }
     if (!out?.pr) {
       needYou(run, task, "stalled", "The author wrote no PR number.");
       return;
@@ -807,7 +821,12 @@ export async function resolve(run, task, action, note = "") {
     updateTask(run.id, task.n, resume);
     const fresh = runById(run.id).tasks.find((t) => t.n === task.n);
     if (fresh.step === "verify") updateTask(run.id, task.n, { step: "verify-wait" });
-    else if (fresh.step === "write") await startTask(runById(run.id), fresh);
+    else if (fresh.step === "write") {
+      // The author can finish after the check: then its PR goes on to review, and the task does not start again.
+      const written = await readJson(fileOf(run, fresh, "write.json"), run.machine);
+      if (written?.pr) await advance(runById(run.id), fresh);
+      else await startTask(runById(run.id), fresh);
+    }
     else if (fresh.step === "review") await startReview(runById(run.id), fresh, fresh.round);
     else if (fresh.step === "fix") await startFix(runById(run.id), fresh, fresh.decision?.blocking ?? []);
     else updateTask(run.id, task.n, { step: "decide" });

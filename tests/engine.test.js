@@ -1,0 +1,172 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { execsOf, host, resetHost, sentTo, setAgent } from "herdr";
+import { PRESETS, draftOf, resolve, runSplit, saveDraft } from "../review/run.js";
+import { drove, finding } from "./fake/drove.js";
+
+beforeEach(resetHost);
+
+// The `claude -p` prompts of the orchestrator, in order.
+function orchestratorPrompts(answers) {
+  const prompts = [];
+  host.programs.claude = (args) => {
+    prompts.push(args[args.indexOf("-p") + 1]);
+    const answer = answers.shift();
+    return { code: 0, stdout: typeof answer === "string" ? answer : JSON.stringify(answer), stderr: "" };
+  };
+  return prompts;
+}
+
+const reviewerArgv = () => {
+  const split = execsOf("herdr-app").find((e) => e.args.includes("pane.split") && !e.args.includes("--mod"));
+  return JSON.parse(split.args[split.args.indexOf("--argv") + 1]);
+};
+
+describe("the split", () => {
+  beforeEach(() => saveDraft("tab1", { plan: "plan.md", planBody: "# Plan", source: { cwd: "/code" } }));
+
+  it("streams its events to a log that the dialog reads", async () => {
+    host.answers = [{ tasks: [{ title: "A" }] }];
+    await runSplit("tab1");
+
+    const call = execsOf("sh")[0];
+    expect(call.args).toEqual(expect.arrayContaining(["--output-format", "stream-json", "--verbose"]));
+    expect(draftOf("tab1")).toMatchObject({ status: "ready", log: "/tmp/herdr-review/split-tab1.jsonl" });
+  });
+
+  it.each([
+    ["the orchestrator reports an error", '{"type":"result","is_error":true,"result":"Rate limit"}', "Rate limit"],
+    ["the log has no answer", '{"type":"system"}', "stopped with no answer"],
+  ])("keeps the error when %s", async (_name, log, error) => {
+    host.programs.sh = ([, , path]) => { host.files.set(path, log); return { code: 0, stdout: "", stderr: "" }; };
+    await runSplit("tab1");
+    expect(draftOf("tab1")).toMatchObject({ status: "error", error: expect.stringContaining(error) });
+  });
+});
+
+describe("the review depth", () => {
+  it("does not set the reviewer's reasoning", async () => {
+    const d = drove([{ effort: "quick" }]);
+    d.set({ state: "active", step: "write", wait: { terminal: "author", file: d.file("write.json"), turn: 0, since: 0 } });
+    d.write("write.json", { pr: 7, branch: "b" });
+    await d.tick();
+    expect(reviewerArgv()).toContain("model_reasoning_effort=high");
+  });
+
+  it("still sets it in a drove from before the reviewer effort", async () => {
+    const reviewer = { agent: { key: "codex", run: ["codex"] }, model: "gpt", efforts: ["medium", "high", "xhigh"] };
+    const d = drove([{ effort: "deep" }], { reviewer });
+    d.set({ state: "active", step: "write", wait: { terminal: "author", file: d.file("write.json"), turn: 0, since: 0 } });
+    d.write("write.json", { pr: 7, branch: "b" });
+    await d.tick();
+    expect(reviewerArgv()).toContain("model_reasoning_effort=xhigh");
+  });
+
+  it("tells the orchestrator how strict to be when it decides and arbitrates", async () => {
+    const d = drove([{ effort: "quick" }]);
+    d.set({ state: "active", step: "decide", pr: 7, branch: "b", round: 1, maxRounds: 1 });
+    d.write("r1.json", { findings: [finding("F1")] });
+    const prompts = orchestratorPrompts([{ verdict: "fix", blocking: ["F1"] }, { rulings: [{ id: "F1", ruling: "reviewer", reason: "Real." }] }]);
+
+    await d.tick();
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) expect(prompt).toContain(PRESETS.quick.judge);
+  });
+
+  it("does not tell the reviewer which severities block", async () => {
+    const d = drove([{ effort: "deep" }]);
+    d.set({ state: "active", step: "write", wait: { terminal: "author", file: d.file("write.json"), turn: 0, since: 0 } });
+    d.write("write.json", { pr: 7, branch: "b" });
+    await d.tick();
+    await d.tick();
+    const prompt = sentTo(d.task().reviewer)[0];
+    expect(prompt).toContain("#7");
+    expect(prompt).not.toMatch(/block this task|\{\{block\}\}/);
+  });
+});
+
+describe("a finding that the arbiter dropped", () => {
+  it("goes to the author with the arbiter's reason, so the reviewer can close it", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "decide", pr: 7, branch: "b", round: 3, maxRounds: 3 });
+    d.write("r3.json", { findings: [finding("F1"), finding("F2")] });
+    host.answers = [
+      { verdict: "fix", blocking: ["F1", "F2"] },
+      { rulings: [{ id: "F1", ruling: "reviewer", reason: "Real." }, { id: "F2", ruling: "author", reason: "The cost is too high." }] },
+    ];
+
+    await d.tick();
+    expect(d.task()).toMatchObject({ step: "fix", sent: { 3: ["F1", "F2"] } });
+
+    await d.tick();
+    const prompt = sentTo("author").at(-1);
+    expect(prompt).toContain("Answer these findings: F1.");
+    expect(prompt).toContain("The arbiter dropped these findings, so do not fix them.");
+    expect(prompt).toContain("F2: The cost is too high.");
+  });
+});
+
+describe("the write step", () => {
+  function written(content) {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "write", wait: { terminal: "author", file: d.file("write.json"), turn: 0, since: 0 } });
+    if (content) d.write("write.json", content);
+    return d;
+  }
+
+  it("goes to review when the author finishes", async () => {
+    const d = written({ pr: 7, branch: "b" });
+    setAgent("author", { status: "done", turn: 1 });
+    await d.tick();
+    expect(d.task()).toMatchObject({ state: "active", step: "review", pr: 7, round: 1 });
+  });
+
+  it("reads the file again when the author is still writing it", async () => {
+    const d = written({ branch: "b" });
+    host.programs.sleep = () => { d.write("write.json", { pr: 7, branch: "b" }); };
+    await d.tick();
+    expect(d.task()).toMatchObject({ step: "review", pr: 7 });
+  });
+
+  it("needs the person when the file still has no PR", async () => {
+    const d = written({ branch: "b" });
+    await d.tick();
+    expect(d.task()).toMatchObject({ state: "needs", needs: { summary: "The author wrote no PR number." } });
+  });
+
+  it("goes to review on Send again when the PR came after the check", async () => {
+    const d = written(null);
+    d.set({ state: "needs", needs: { reason: "stalled" } });
+    d.write("write.json", { pr: 7, branch: "b" });
+
+    await resolve(d.now(), d.task(), "retry");
+    expect(d.task()).toMatchObject({ state: "active", step: "review", pr: 7 });
+    expect(d.task().outbox.terminal).toBe(d.task().reviewer);
+    expect(d.task().outbox.text).not.toContain("**Task 1**");
+  });
+
+  it("starts the task again on Send again when there is no PR", async () => {
+    const d = written(null);
+    d.set({ state: "needs", needs: { reason: "stalled" } });
+
+    await resolve(d.now(), d.task(), "retry");
+    expect(d.task()).toMatchObject({ state: "active", step: "write" });
+    expect(d.task().outbox.text).toContain("**Task 1**");
+  });
+});
+
+describe("a drove note", () => {
+  it("goes with every prompt to the agents", async () => {
+    const d = drove([{}]);
+    d.now().note = "Do not edit soundness.md.";
+    await d.schedule();
+    await d.tick();
+    expect(sentTo("author")[0]).toMatch(/\*\*Task 1\*\*[\s\S]*\n\nDo not edit soundness\.md\.$/);
+  });
+
+  it("changes nothing when the drove has none", async () => {
+    const d = drove([{}]);
+    await d.schedule();
+    await d.tick();
+    expect(sentTo("author")[0]).not.toContain("undefined");
+  });
+});

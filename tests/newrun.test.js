@@ -1,0 +1,109 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { host, resetHost, shared } from "herdr";
+import { NewRun, splitActivity } from "../review/newrun.js";
+
+beforeEach(resetHost);
+
+const CLAUDE = {
+  key: "claude", name: "Claude Code", run: ["claude"], family: "anthropic",
+  models: [{ id: "claude-opus-5-6", name: "Opus 5.6", efforts: ["low", "medium", "high"] }],
+};
+const CODEX = {
+  key: "codex", name: "Codex", run: ["codex"], family: "openai",
+  models: [{ id: "gpt", name: "GPT", efforts: ["low", "high"] }],
+};
+
+// A dialog with no rendering: only its choices and its draft.
+function dialog(source = { tab: "tab1", cwd: "/code", family: "anthropic" }) {
+  const view = Object.create(NewRun.prototype);
+  Object.assign(view, { source, list: [CLAUDE, CODEX], menu: null, search: { blur: () => {} } });
+  view.restore();
+  return view;
+}
+
+const line = (event) => JSON.stringify(event);
+const delta = (text) => line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+const tool = (name, input) => line({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
+
+describe("the split progress", () => {
+  it("shows the tools that the orchestrator ran, with paths in the repo", () => {
+    const log = [tool("Read", { file_path: "/code/docs/plan.md" }), tool("Grep", { pattern: "verify" }), tool("Glob", { pattern: "**/*.ts" })].join("\n");
+    expect(splitActivity(log, "/code")).toEqual({
+      steps: ["Reads docs/plan.md", 'Searches for "verify"', "Looks for **/*.ts"],
+      titles: [],
+      writing: false,
+    });
+  });
+
+  it("shows each task title as soon as the orchestrator writes it", () => {
+    const log = [delta('{"tasks":[{"title":"Add the '), delta('runner"},{"title":"Fix \\"x\\""},{"ti')].join("\n");
+    expect(splitActivity(log, "/code")).toMatchObject({ titles: ["Add the runner", 'Fix "x"'], writing: true });
+  });
+
+  it("skips a line that the orchestrator is still writing", () => {
+    expect(splitActivity(`${tool("Read", { file_path: "/a" })}\n{"type":"assi`, "/code").steps).toEqual(["Reads /a"]);
+    expect(splitActivity(null, "/code")).toEqual({ steps: [], titles: [], writing: false });
+  });
+});
+
+describe("the effort of each role", () => {
+  it("is medium by default", () => {
+    const view = dialog();
+    expect(["author", "reviewer", "orchestrator"].map((role) => view.effortOf(role))).toEqual(["medium", "high", "medium"]);
+  });
+
+  it("falls back to a level that the model supports", () => {
+    const view = dialog();
+    view.setRoleEffort("reviewer", "medium", { notify: () => {} });
+    expect(view.effortOf("reviewer")).toBe("high");
+  });
+
+  it("has no select for the agent of the tab", () => {
+    const view = dialog({ tab: "tab1", cwd: "/code", terminal: "t1", program: "Claude Code", family: "anthropic" });
+    expect(view.author.tab).toBe(true);
+    expect(view.effortsOf("author")).toEqual([]);
+    expect(view.effortOf("author")).toBeNull();
+  });
+
+  it("keeps the last choice for the next drove", () => {
+    const first = dialog();
+    first.choose("author", { agent: CODEX, model: CODEX.models[0] }, { notify: () => {} });
+    first.setRoleEffort("orchestrator", "low", { notify: () => {} });
+    expect(shared("review.drove-roles")).toMatchObject({ author: { key: "codex" }, orchestrator: { effort: "low" } });
+
+    const next = dialog({ tab: "tab2", cwd: "/code", family: "anthropic" });
+    expect(next.author.agent.key).toBe("codex");
+    expect(next.effortOf("orchestrator")).toBe("low");
+  });
+
+  it("prefers the draft of the tab to the last choice", () => {
+    host.shared["review.drafts"] = { tab1: { author: { key: "claude", model: "claude-opus-5-6", effort: "high" } } };
+    host.shared["review.drove-roles"] = { author: { key: "codex", model: "gpt", effort: "low" } };
+    const view = dialog();
+    expect(view.author.agent.key).toBe("claude");
+    expect(view.effortOf("author")).toBe("high");
+  });
+});
+
+describe("the base branch", () => {
+  const git = (answers) => {
+    host.programs.git = (args) => answers[args[0]] ?? { code: 1, stdout: "", stderr: "" };
+  };
+
+  it("is the repo's default branch, not the checked-out one", async () => {
+    git({ "symbolic-ref": { code: 0, stdout: "origin/main\n", stderr: "" }, branch: { code: 0, stdout: "feat/old\n", stderr: "" } });
+    expect(await dialog().baseBranch()).toBe("main");
+  });
+
+  it("asks GitHub when the clone does not know the default branch", async () => {
+    git({ branch: { code: 0, stdout: "feat/old\n", stderr: "" } });
+    host.programs.gh = () => ({ code: 0, stdout: "trunk\n", stderr: "" });
+    expect(await dialog().baseBranch()).toBe("trunk");
+  });
+
+  it("takes the checked-out branch as the last choice", async () => {
+    git({ branch: { code: 0, stdout: "feat/old\n", stderr: "" } });
+    host.programs.gh = () => ({ code: 1, stdout: "", stderr: "no repo" });
+    expect(await dialog().baseBranch()).toBe("feat/old");
+  });
+});

@@ -18,7 +18,7 @@ const SETTINGS_WIDTH = 400;
 const STEPS_SHOWN = 6;
 
 // What the orchestrator did so far, from its `stream-json` log: the tools it ran and the task titles it wrote.
-function splitActivity(stream, cwd) {
+export function splitActivity(stream, cwd) {
   const steps = [];
   let text = "";
   let writing = false;

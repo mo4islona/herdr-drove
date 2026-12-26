@@ -2,6 +2,8 @@ Task {{n}} of a review run: **run the full test set**. These tasks merged into `
 
 {{place}}
 
+Keep command output short, because each later turn reads it again: send long build and test output to a log file, and show only the summary and the failures. Wait for a long run with one blocking command, not with repeated checks.
+
 1. Run `git fetch`, then create a new branch from `{{from}}`. Name it `check-{{n}}`.
 2. Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`). When the notes name a test server, use it. Other tasks run tests at the same time: on a shared test machine, use a folder of your own, `{{folder}}`, for the repo copy, the logs and any database.
 3. If all tests pass, write this JSON to `{{file}}`: `{"passed": true, "summary": "<one line: what ran>"}`. Do not open a pull request.

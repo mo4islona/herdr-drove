@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { execsOf, host, resetHost, sentTo, setAgent } from "herdr";
-import { PRESETS, draftOf, placeRule, resolve, runSplit, saveDraft } from "../review/run.js";
+import { PRESETS, authorKind, draftOf, placeRule, resolve, runSplit, saveDraft } from "../review/run.js";
 import { drove, finding } from "./fake/drove.js";
 
 beforeEach(resetHost);
@@ -439,5 +439,30 @@ describe("a test that fails on the base too", () => {
     d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
     await d.tick();
     expect(d.task().outbox.text).toContain("A test that fails on `origin/main` in the same way is not a failure of this PR");
+  });
+});
+
+describe("a new session for each task", () => {
+  it("finds the agent from the key, or from the icon of an older drove", () => {
+    expect(authorKind({ authorAgent: { key: "codex", label: "GPT-6.3" } })).toBe("codex");
+    expect(authorKind({ authorAgent: { label: "Opus 5.6", icon: "my-icons/claude.svg" } })).toBe("claude");
+    expect(authorKind({ authorAgent: { label: "Claude Code" } })).toBe("claude");
+  });
+
+  it("clears a used Claude author whose label is the model name", async () => {
+    const d = drove([{}, {}], { authorAgent: { label: "Opus 5.6", icon: "my-icons/claude.svg" } });
+    d.set({ state: "skipped", started: 1, slot: 1 });
+    await d.schedule();
+    await d.tick(2);
+    expect(sentTo("author")[0]).toBe("/clear");
+  });
+});
+
+describe("the output rule", () => {
+  it("asks authors for short command output", async () => {
+    const d = drove([{}]);
+    await d.schedule();
+    await d.tick();
+    expect(sentTo("author")[0]).toContain("Keep command output short");
   });
 });

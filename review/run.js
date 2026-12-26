@@ -27,7 +27,16 @@ const OLD_DEPTH_EFFORT = { quick: "medium", standard: "high", deep: "xhigh" };
 export const ORCHESTRATOR = { label: "Opus 5.6", model: "claude-opus-5-6", effort: "high" };
 
 // A command that starts a new session in place: the pane, its flags and its permission mode stay.
-const NEW_SESSION = { "Claude Code": "/clear", Codex: "/new" };
+const NEW_SESSION = { claude: "/clear", codex: "/new" };
+
+// The authors' agent program. A drove from before `key` keeps only the model label and the icon.
+export function authorKind(run) {
+  const a = run.authorAgent ?? {};
+  const hint = `${a.key ?? ""} ${a.label ?? ""} ${a.icon ?? ""}`.toLowerCase();
+  if (/codex|openai/.test(hint)) return "codex";
+  if (/claude/.test(hint)) return "claude";
+  return null;
+}
 
 /** How many tasks of a new run are in work at once. A run from before slots has no field and does one at a time. */
 export const DEFAULT_PARALLEL = 3;
@@ -306,7 +315,7 @@ async function startTask(run, task, slot = slotOf(run, task)) {
 
   // An author that did a task before gets a new session. Slot 1's first task keeps the session, which can hold the plan.
   const used = run.tasks.some((t) => t.n !== task.n && t.started && (t.slot ?? 1) === slot.k);
-  const reset = used ? NEW_SESSION[run.authorAgent.label] ?? null : null;
+  const reset = used ? NEW_SESSION[authorKind(run)] ?? null : null;
 
   updateTask(run.id, task.n, { state: "active", step: "write", round: 0, base, slot: slot.k, started: Date.now() });
   queue(run, { ...task, state: "active" }, slot.author, text, fileOf(run, task, "write.json"), {}, { reset });
@@ -1099,7 +1108,7 @@ async function slotArgv(run, slot) {
   try {
     argv = JSON.parse(res?.stdout ?? "").foreground?.argv ?? null;
   } catch {}
-  argv = withoutSession(argv?.length ? argv : [run.authorAgent.label === "Codex" ? "codex" : "claude"]);
+  argv = withoutSession(argv?.length ? argv : [authorKind(run) === "codex" ? "codex" : "claude"]);
 
   const rust = await exec("test", ["-f", `${slot.root}/Cargo.toml`], { on: run.machine }).catch(() => null);
   // One target folder for all slots gives each slot the programs that another branch built last.

@@ -441,7 +441,7 @@ export class NewRun {
 
     const { terminal, tab } = await this.authorTerminal();
     const a = this.author.agent;
-    const authorAgent = { label: this.author.model?.name ?? a.name, icon: a.icon ?? "icons/agent.svg", tint: a.tint ?? true };
+    const authorAgent = { key: a.key, label: this.author.model?.name ?? a.name, icon: a.icon ?? "icons/agent.svg", tint: a.tint ?? true };
     const r = this.reviewer;
     const reviewer = {
       agent: { key: r.agent.key, run: r.agent.run, icon: r.agent.icon, tint: r.agent.tint, name: r.agent.name },

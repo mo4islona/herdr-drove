@@ -2,6 +2,8 @@ The reviewer reviewed pull request #{{pr}} (branch `{{branch}}`). The review is 
 
 {{place}}
 
+Keep command output short, because each later turn reads it again: send long build and test output to a log file, and show only the summary and the failures. Wait for a long run with one blocking command, not with repeated checks.
+
 Answer these findings: {{ids}}. {{note}}
 
 {{optional}}

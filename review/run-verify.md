@@ -2,6 +2,8 @@ The reviewer approved pull request #{{pr}} (branch `{{branch}}`). Before the mer
 
 {{place}}
 
+Keep command output short, because each later turn reads it again: send long build and test output to a log file, and show only the summary and the failures. Wait for a long run with one blocking command, not with repeated checks.
+
 1. Run `git fetch origin` and merge `origin/{{base}}` into the branch. If a conflict comes, resolve it so that both changes keep their behavior. Commit and push. {{conflict}}
 2. {{scope}} When the notes name a test server, use it. Other tasks run tests at the same time: on a shared test machine, use a folder of your own, `{{folder}}`, for the repo copy, the logs and any database, also when the notes name one shared folder.
 3. {{fixRule}}

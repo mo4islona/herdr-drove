@@ -1,5 +1,7 @@
 Task {{n}} of {{total}} of a review run: **{{title}}**
 
+You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder.
+
 {{body}}
 
 1. Run `git fetch`, then create a new branch from `{{from}}`. Name it for this task.

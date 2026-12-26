@@ -1,5 +1,7 @@
 Review pull request #{{pr}} “{{title}}” (branch `{{branch}}`). Its branch is checked out here, so the working tree has its code. Read the PR description first.
 
+Do not run `git worktree add`: to read another branch, use `git show <branch>:<path>` or `git diff`.
+
 This is a read-only review: do not edit, commit or push anything. Do not run the full test set. To check a finding, you can run single tests where the repo notes say tests run, in a folder of your own (`review-{{pr}}`) on a shared test machine.
 
 Check four things, in this order:
@@ -23,5 +25,7 @@ Write two files, in this order:
    `{"findings": [{"id": "F1", "severity": "bug" | "complexity" | "reuse" | "comment" | "nit", "impact": "high" | "medium" | "low", "status": "new", "title": "...", "where": "file:line"}]}`
    Give `impact` for bugs only.
    With no findings, write `{"findings": []}`.
+
+Before you reply, remove your `review-{{pr}}` folder on the test machine, if you made one.
 
 Then reply only "Review written".

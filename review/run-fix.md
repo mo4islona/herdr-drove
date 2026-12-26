@@ -1,5 +1,7 @@
 The reviewer reviewed pull request #{{pr}} (branch `{{branch}}`). The review is in `{{review}}`.
 
+You already work in a worktree of your own: do not run `git worktree add`. Switch branches in the current folder.
+
 Answer these findings: {{ids}}. {{note}}
 
 {{optional}}

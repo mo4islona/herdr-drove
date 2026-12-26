@@ -613,6 +613,33 @@ async function mergePr(run, task) {
 
   updateTask(run.id, task.n, { merged: Date.now() });
   log(run, task, "merged", `PR #${pr} is squashed into ${run.base}`);
+  await cleanUp(run, task);
+}
+
+// What a merged task leaves: extra worktrees on its branch, the local branch and the remote branch.
+// $1: the repo root, $2: the branch, then the worktrees to keep. No --force: a worktree with changes stays,
+// and git keeps a branch that is checked out anywhere.
+const CLEAN_TASK = `root=$1; branch=$2; shift 2
+git -C "$root" worktree list --porcelain | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w}' |
+while read -r wt; do
+  keep=0
+  for k in "$root" "$@"; do [ "$wt" = "$k" ] && keep=1; done
+  [ "$keep" = 0 ] && git -C "$root" worktree remove "$wt" 2>/dev/null
+done
+git -C "$root" worktree prune
+git -C "$root" branch -D "$branch" 2>/dev/null
+git -C "$root" push --quiet origin --delete "$branch" 2>/dev/null
+exit 0`;
+
+async function cleanUp(run, task) {
+  if (!task.branch || task.branch === run.base) return;
+  try {
+    const root = await sh(run, 'git -C "$1" rev-parse --show-toplevel', [run.cwd]);
+    const slots = slotsOf(run).map((s) => s.worktree).filter(Boolean);
+    await sh(run, CLEAN_TASK, [root, task.branch, ...slots]);
+  } catch {
+    // A clean-up failure leaves files behind, but the task is merged.
+  }
 }
 
 // The author merges the base into the branch, resolves the conflicts and runs the full set again; the merge follows.

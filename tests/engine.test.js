@@ -282,3 +282,60 @@ describe("the full test set every N merged tasks", () => {
     expect(d.now().tasks).toHaveLength(1);
   });
 });
+
+describe("the clean-up after a task", () => {
+  const cleanCalls = () => execsOf("sh").filter((e) => e.args[1].includes("worktree prune"));
+
+  function approvedTask(patch = {}) {
+    const d = drove([{}]);
+    d.set({ state: "approved", step: null, pr: 7, branch: "limits", verified: true, ...patch });
+    host.programs.sh = (args) => (args[1].includes("rev-parse") ? { code: 0, stdout: "/code/aurora\n", stderr: "" } : undefined);
+    return d;
+  }
+
+  it("removes the task's branch and extra worktrees after the merge, and keeps the slots", async () => {
+    const d = approvedTask();
+    d.now().slots[0].worktree = "/code/.herdr-worktrees/aurora-s1";
+    await d.schedule();
+
+    expect(d.task().merged).toEqual(expect.any(Number));
+    expect(cleanCalls()).toHaveLength(1);
+    expect(cleanCalls()[0].args.slice(3)).toEqual(["/code/aurora", "limits", "/code/.herdr-worktrees/aurora-s1"]);
+  });
+
+  it("cleans nothing when the merge fails", async () => {
+    const d = approvedTask();
+    host.programs.gh = (args) => (args[1] === "merge" ? { code: 1, stdout: "", stderr: "Base branch was modified" } : undefined);
+    await d.schedule();
+    expect(cleanCalls()).toHaveLength(0);
+  });
+
+  it("does not stop the drove when the clean-up fails", async () => {
+    const d = approvedTask();
+    host.programs.sh = () => ({ code: 1, stdout: "", stderr: "no git" });
+    await d.schedule();
+    expect(d.task().merged).toEqual(expect.any(Number));
+    expect(d.now().status).toBe("done");
+  });
+
+  it("tells the agents to remove their folders on the test machine", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    expect(d.task().outbox.text).toContain("Remove what you made for this task on the test machine: the `task-1` folder");
+  });
+});
+
+describe("the worktree rule", () => {
+  it("tells authors and reviewers not to add worktrees", async () => {
+    const d = drove([{}]);
+    await d.schedule();
+    await d.tick();
+    expect(sentTo("author")[0]).toContain("do not run `git worktree add`");
+
+    d.write("write.json", { pr: 7, branch: "b" });
+    await d.tick();
+    await d.tick();
+    expect(sentTo(d.task().reviewer)[0]).toContain("Do not run `git worktree add`");
+  });
+});

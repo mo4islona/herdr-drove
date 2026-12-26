@@ -1,10 +1,13 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, ScrollHandle } from "gpui-base";
-import { theme, props, closeOverlay, exec, appHome } from "herdr";
+import { theme, props, closeOverlay, exec, appHome, shared, setShared } from "herdr";
 import { DIR, reviewers, reviewerArgv, defaultReviewer, addJob, template, pullRequests, targetVars } from "./jobs.js";
 import { openReviewer } from "./start.js";
 import { button, label } from "./ui.js";
 import { reviewerSelect, effortSelect, reviewerOptions, prSelect, prOptions } from "./picker.js";
+
+// The last reviewer for each author family, so the next review starts with the same choice.
+const LAST_REVIEWER = "review.last-reviewer";
 
 // The dialog: pick a PR, a reviewer (agent and model) and an effort, adjust the prompt, start the review.
 export class Launch {
@@ -42,8 +45,11 @@ export class Launch {
     });
     cx.spawn(async (cx) => {
       this.list = await reviewers(this.source.machine);
+      const last = (shared(LAST_REVIEWER) ?? {})[this.source.family ?? ""];
+      const lastAgent = this.list.find((a) => a.key === last?.key);
       const first = defaultReviewer(this.list, this.source.family);
-      if (first) this.pickAgent(first, first.model, first.effort);
+      if (lastAgent) this.pickAgent(lastAgent, last.model, last.effort);
+      else if (first) this.pickAgent(first, first.model, "medium");
       cx.notify();
     });
   }
@@ -101,7 +107,7 @@ export class Launch {
 
   pickOption(o, cx) {
     if (o.agent === this.agent) this.pickModel(o.model?.id);
-    else this.pickAgent(o.agent, o.model?.id, o.agent.effort);
+    else this.pickAgent(o.agent, o.model?.id);
     this.closeMenu(cx);
   }
 
@@ -146,6 +152,8 @@ export class Launch {
       argv: reviewerArgv(this.agent, this.model?.id, this.effort),
     };
     await exec("mkdir", ["-p", DIR], { on: src.machine });
+    const last = { key: this.agent.key, model: this.model?.id ?? null, effort: this.effort };
+    setShared(LAST_REVIEWER, { ...shared(LAST_REVIEWER), [src.family ?? ""]: last });
 
     const opened = await openReviewer(src, `Review · ${reviewer.short}`, reviewer.argv, this.prompt.value());
 

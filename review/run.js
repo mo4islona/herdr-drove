@@ -1,14 +1,27 @@
 import { shared, setShared, exec, readTextFile, notify, run as herdrRun, panes } from "herdr";
-import { DIR, template, reviewerArgv, reviewers } from "./jobs.js";
+import { DIR, template, reviewerArgv, reviewers, supportedEffort } from "./jobs.js";
 import { isLive, statusOf, turnAfterSend, turnOf } from "./state.js";
 import { sendText, splitPane, openTab, openRunPanel } from "./start.js";
 
-/** The review settings of each task effort. `block`: the finding severities that keep a task from approval. */
+/** The orchestrator's review depth of a task. `block`: the finding severities that keep a task from approval. */
+// `judge`: how strict the orchestrator is in each decision and arbitration.
 export const PRESETS = {
-  quick: { label: "Quick", rounds: 1, effort: "medium", block: ["bug"] },
-  standard: { label: "Standard", rounds: 3, effort: "high", block: ["bug", "complexity"] },
-  deep: { label: "Deep", rounds: 5, effort: "xhigh", block: ["bug", "complexity", "reuse", "comment"] },
+  quick: {
+    label: "Quick", rounds: 1, block: ["bug"],
+    judge: "Review depth: quick. The change is small and has a low risk. Keep only the problems that are clearly real. When a fix costs more than it gives, drop the finding.",
+  },
+  standard: {
+    label: "Standard", rounds: 3, block: ["bug", "complexity"],
+    judge: "Review depth: standard. Keep the real problems. Drop a finding only when it is clearly wrong or its fix costs more than it gives.",
+  },
+  deep: {
+    label: "Deep", rounds: 5, block: ["bug", "complexity", "reuse", "comment"],
+    judge: "Review depth: deep. The change has a high risk. Keep every real problem, also a small one. When you are not sure, keep the finding.",
+  },
 };
+
+// A drove from before the reviewer effort took the effort from the review depth.
+const OLD_DEPTH_EFFORT = { quick: "medium", standard: "high", deep: "xhigh" };
 
 /** The orchestrator: one stateless `claude -p` call per decision, so a long run cannot fill its context. */
 export const ORCHESTRATOR = { label: "Opus 5.6", model: "claude-opus-5-6", effort: "high" };
@@ -180,10 +193,8 @@ async function newSession(terminal, command) {
 // `task.reviewerSwap`: a reviewer that the person chose for this task only.
 function reviewerArgvFor(run, task) {
   const r = task.reviewerSwap ?? run.reviewer;
-  const efforts = r.efforts ?? [];
-  const wanted = PRESETS[task.effort].effort;
-  const effort = efforts.includes(wanted) ? wanted : (efforts.includes("high") ? "high" : efforts.at(-1));
-  return reviewerArgv(r.agent, r.model, effort);
+  const wanted = r.effort ?? OLD_DEPTH_EFFORT[task.effort];
+  return reviewerArgv(r.agent, r.model, supportedEffort(r.efforts, wanted));
 }
 
 const prVars = (task) => ({ pr: String(task.pr), branch: task.branch });
@@ -271,7 +282,7 @@ async function startReview(run, task, round, renew = false) {
   const json = fileOf(run, task, `r${round}.json`);
 
   const text = round === 1
-    ? await template("run-review", { ...prVars(task), title: task.title, file, json, block: PRESETS[task.effort].block.join(", ") })
+    ? await template("run-review", { ...prVars(task), title: task.title, file, json })
     : await template("run-rereview", {
       ...prVars(task), file, json,
       previous: fileOf(run, task, `r${round - 1}.json`),
@@ -306,6 +317,7 @@ async function claudeReviewer(run) {
     model: model?.id ?? null,
     label: model?.name ?? claude.name,
     efforts: model?.efforts ?? [],
+    effort: supportedEffort(model?.efforts, run.reviewer?.effort ?? "medium"),
   };
 }
 
@@ -408,7 +420,7 @@ async function decide(run, task) {
   const preset = PRESETS[task.effort];
   const out = await orchestrate("run-decide", {
     title: task.title, round: String(task.round), max: String(task.maxRounds),
-    block: preset.block.join(", "),
+    block: preset.block.join(", "), depth: preset.judge,
     review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
   }, run.cwd, [], run.orchestrator ?? ORCHESTRATOR);
 
@@ -463,7 +475,7 @@ async function arbitrate(run, task, { review, reply, dispute, blocking, summary,
     : "The author and the reviewer disagree on these findings.";
 
   const out = await orchestrate("run-arbitrate", {
-    ...prVars(task), title: task.title, ids: dispute.join(", "), context,
+    ...prVars(task), title: task.title, ids: dispute.join(", "), context, depth: PRESETS[task.effort].judge,
     reviewFile: fileOf(run, task, `r${task.round}.md`),
     review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
   }, slotOf(run, task).cwd, [run.dir], run.orchestrator ?? ORCHESTRATOR).catch(() => null);

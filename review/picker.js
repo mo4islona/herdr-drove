@@ -99,22 +99,23 @@ export function reviewerSelect(view) {
       .child(list)));
 }
 
-// The effort select: the levels the chosen model supports.
-export function effortSelect(view) {
+// The effort select: the levels the chosen model supports. With no options it is the Review dialog's select.
+export function effortSelect(view, key = "effort", options = null) {
   const t = theme();
-  const open = view.menu === "effort";
-  const efforts = view.model?.efforts ?? [];
+  const open = view.menu === key;
+  const efforts = options?.efforts ?? view.model?.efforts ?? [];
+  const current = options ? options.current : view.effort;
+  const pick = options?.pick ?? ((e, cx) => { view.effort = e; view.closeMenu(cx); });
 
-  const current = [
+  const shown = [
     div().text_size(12.8).text_color(t.dim).child("Effort"),
-    div().flex_1().text_size(12.8).child(view.effort ?? "–"),
+    div().flex_1().text_size(12.8).child(current ?? "–"),
   ];
 
-  return Popup.new("ef-popup", trigger("ef-trigger", open, current, (_e, cx) => view.toggleMenu("effort", cx)))
+  return Popup.new(`${key}-popup`, trigger(`${key}-trigger`, open, shown, (_e, cx) => view.toggleMenu(key, cx)))
     .anchor("top_right")
-    .when(open, (p) => p.content(panel("ef-panel", 150, (cx) => view.closeMenu(cx))
-      .children(efforts.map((e) => option(`ef-${e}`, false, e === view.effort, [div().child(e)],
-        (cx) => { view.effort = e; view.closeMenu(cx); })))));
+    .when(open, (p) => p.content(panel(`${key}-panel`, 150, (cx) => view.closeMenu(cx))
+      .children(efforts.map((e) => option(`${key}-${e}`, false, e === current, [div().child(e)], (cx) => pick(e, cx))))));
 }
 
 function searchField(view) {

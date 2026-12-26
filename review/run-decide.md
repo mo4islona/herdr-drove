@@ -2,6 +2,7 @@ You are the orchestrator of a review run. Decide what happens to the task after 
 
 Task: {{title}}
 Findings with these severities block the task: {{block}}. Other findings do not block it.
+{{depth}}
 
 The review (status: `new` or `kept` means open; `fixed` and `accepted` are closed):
 

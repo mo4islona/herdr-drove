@@ -1,15 +1,19 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Textarea, TextareaState, ScrollHandle } from "gpui-base";
-import { theme, props, closeOverlay, exec, readTextFile, pickFiles } from "herdr";
-import { reviewers, defaultReviewer, reviewerArgv } from "./jobs.js";
+import { theme, props, closeOverlay, exec, readTextFile, pickFiles, shared, setShared } from "herdr";
+import { reviewers, defaultReviewer, reviewerArgv, supportedEffort } from "./jobs.js";
 import { PRESETS, ORCHESTRATOR, DEFAULT_PARALLEL, makeRun, addRun, updateRun, draftOf, saveDraft, dropDraft, planTitle } from "./run.js";
 import { openRunPanel, openTab } from "./start.js";
 import { Launch } from "./launch.js";
-import { agentSelect, sameOption, optionText } from "./picker.js";
+import { agentSelect, effortSelect, sameOption, optionText } from "./picker.js";
 import { button, segmented, stepper, toggle } from "./ui.js";
 
 const MAX_PARALLEL = 8;
-const EFFORTS = Object.keys(PRESETS).map((key) => [key, PRESETS[key].label]);
+const DEPTHS = Object.keys(PRESETS).map((key) => [key, PRESETS[key].label]);
+const ROLES = ["author", "reviewer", "orchestrator"];
+const DEFAULT_EFFORT = "medium";
+// The roles of the last drove, so a new drove starts with the same choices.
+const LAST_ROLES = "review.drove-roles";
 const SETTINGS_WIDTH = 400;
 
 /** The New drove dialog: settings on the left, the plan or its tasks on the right.
@@ -95,9 +99,9 @@ export class NewRun {
     return this.list.filter((a) => a.key === "claude");
   }
 
-  // The saved choices of the draft, else: the tab's agent writes, the other family reviews, ORCHESTRATOR decides.
+  // The choices of the draft, else of the last drove, else: the tab's agent writes, the other family reviews, ORCHESTRATOR decides.
   restore() {
-    const draft = this.draft();
+    const draft = { ...shared(LAST_ROLES), ...this.draft() };
 
     this.author = draft?.author?.tab ? this.tabOption() : this.optionOf(draft?.author, this.list);
     this.author ??= this.tabOption() ?? this.defaultOption(this.list[0]);
@@ -107,16 +111,47 @@ export class NewRun {
 
     const claude = this.orchestratorList();
     this.orchestrator = this.optionOf({ key: "claude", model: draft?.orchestrator?.model ?? ORCHESTRATOR.model }, claude);
+
+    this.efforts = Object.fromEntries(ROLES.map((role) => [role, draft?.[role]?.effort ?? null]));
+  }
+
+  // --- The efforts -----------------------------------------------------------------------
+
+  // The tab's own agent and an agent with no model choice run at their own level.
+  effortsOf(role) {
+    const o = this[role];
+    if (!o || o.tab) return [];
+    return o.model?.efforts ?? [];
+  }
+
+  effortOf(role) {
+    const efforts = this.effortsOf(role);
+    if (efforts.length === 0) return null;
+    return supportedEffort(efforts, this.efforts[role] ?? DEFAULT_EFFORT);
+  }
+
+  setRoleEffort(role, effort, cx) {
+    this.efforts[role] = effort;
+    this.save();
+    this.closeMenu(cx);
   }
 
   save() {
-    const pick = (o) => (o ? { key: o.agent.key, model: o.model?.id ?? null } : null);
-    saveDraft(this.source.tab, {
-      source: this.source,
-      author: this.author?.tab ? { tab: true } : pick(this.author),
-      reviewer: pick(this.reviewer),
-      orchestrator: this.orchestrator?.model ? { model: this.orchestrator.model.id, label: this.orchestrator.model.name, effort: ORCHESTRATOR.effort } : null,
-    });
+    const pick = (role) => {
+      const o = this[role];
+      return o ? { key: o.agent.key, model: o.model?.id ?? null, effort: this.efforts[role] } : null;
+    };
+    const orchestrator = this.orchestrator?.model
+      ? { model: this.orchestrator.model.id, label: this.orchestrator.model.name, effort: this.effortOf("orchestrator") }
+      : null;
+
+    const roles = {
+      author: this.author?.tab ? { tab: true } : pick("author"),
+      reviewer: pick("reviewer"),
+      orchestrator,
+    };
+    saveDraft(this.source.tab, { source: this.source, ...roles });
+    setShared(LAST_ROLES, roles);
   }
 
   optionsOf(name) {
@@ -188,8 +223,20 @@ export class NewRun {
     cx.notify();
   }
 
-  setEffort(task, effort, cx) {
-    saveDraft(this.source.tab, { tasks: this.tasks.map((t) => (t.n === task.n ? { ...t, effort } : t)) });
+  // The task field keeps its old name `effort`, so droves from before stay readable.
+  setDepth(task, depth, cx) {
+    saveDraft(this.source.tab, { tasks: this.tasks.map((t) => (t.n === task.n ? { ...t, effort: depth } : t)) });
+    cx.notify();
+  }
+
+  // One depth for all tasks. Null when the tasks differ.
+  allDepth() {
+    const depths = new Set((this.tasks ?? []).map((t) => t.effort));
+    return depths.size === 1 ? [...depths][0] : null;
+  }
+
+  setAllDepth(depth, cx) {
+    saveDraft(this.source.tab, { tasks: this.tasks.map((t) => ({ ...t, effort: depth })) });
     cx.notify();
   }
 
@@ -246,9 +293,7 @@ export class NewRun {
     }
 
     const { agent, model } = this.author;
-    const efforts = model?.efforts ?? [];
-    const effort = efforts.includes("high") ? "high" : agent.effort;
-    return openTab(src.space, "Drove · author", src.cwd, reviewerArgv(agent, model?.id, effort));
+    return openTab(src.space, "Drove · author", src.cwd, reviewerArgv(agent, model?.id, this.effortOf("author")));
   }
 
   async launch() {
@@ -266,8 +311,9 @@ export class NewRun {
       model: r.model?.id ?? null,
       label: r.model?.name ?? r.agent.name,
       efforts: r.model?.efforts ?? [],
+      effort: this.effortOf("reviewer"),
     };
-    const orchestrator = { label: this.orchestrator.model.name, model: this.orchestrator.model.id, effort: ORCHESTRATOR.effort };
+    const orchestrator = { label: this.orchestrator.model.name, model: this.orchestrator.model.id, effort: this.effortOf("orchestrator") };
 
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
@@ -283,20 +329,42 @@ export class NewRun {
 
   // --- The view --------------------------------------------------------------------------
 
+  // The agent select with the effort select of the role beside it.
+  roleControl(role, select) {
+    const efforts = this.effortsOf(role);
+    const effort = efforts.length > 0
+      ? effortSelect(this, `${role}-effort`, { efforts, current: this.effortOf(role), pick: (e, cx) => this.setRoleEffort(role, e, cx) }).w(130).flex_none()
+      : null;
+
+    return h_flex().gap(8).items_center()
+      .child(v_flex().flex_1().min_w(0).child(select))
+      .when(Boolean(effort), (el) => el.child(effort));
+  }
+
+  // The depth sets how strict the orchestrator is with each task. It changes no reasoning level.
+  depthControl() {
+    const t = theme();
+    const all = this.allDepth();
+    return h_flex().gap(8).items_center()
+      .child(segmented("nr-depth", DEPTHS, all, (depth, cx) => this.setAllDepth(depth, cx)))
+      .when(all === null, (el) => el.child(div().text_size(12.5).text_color(t.dim).child("Per task")));
+  }
+
   settings() {
     const t = theme();
     const row = (title, control) => v_flex().gap(6).child(div().text_size(12.5).text_color(t.muted).child(title)).child(control);
 
     return v_flex().w(SETTINGS_WIDTH).flex_none().gap(18)
-      .child(row("Author", agentSelect(this, "author", {
+      .child(row("Author", this.roleControl("author", agentSelect(this, "author", {
         list: this.list, current: this.author, extra: [this.tabOption()].filter(Boolean), pick: (o, cx) => this.choose("author", o, cx),
-      })))
-      .child(row("Reviewer", agentSelect(this, "reviewer", {
+      }))))
+      .child(row("Reviewer", this.roleControl("reviewer", agentSelect(this, "reviewer", {
         list: this.list, current: this.reviewer, pick: (o, cx) => this.choose("reviewer", o, cx),
-      })))
-      .child(row("Orchestrator", agentSelect(this, "orchestrator", {
+      }))))
+      .child(row("Orchestrator", this.roleControl("orchestrator", agentSelect(this, "orchestrator", {
         list: this.orchestratorList(), current: this.orchestrator, pick: (o, cx) => this.choose("orchestrator", o, cx),
-      })))
+      }))))
+      .when(Boolean(this.tasks?.length) && !this.splitting(), (el) => el.child(row("Review depth", this.depthControl())))
       .child(row("Tasks at once", stepper("nr-parallel", this.slots, this.parallel(), { min: 1, max: MAX_PARALLEL }, (n, cx) => this.setParallel(n, cx))))
       .child(row("After approval", toggle("nr-merge", Boolean(this.merge()), "Squash and merge", (on, cx) => {
         saveDraft(this.source.tab, { source: this.source, merge: on ? "squash" : null });
@@ -320,7 +388,7 @@ export class NewRun {
     return h_flex().id(`nr-task-${task.n}`).gap(10).px(12).py(8).items_center().border_b(1).border_color(t.border)
       .child(div().w(22).flex_none().text_size(12.5).text_color(t.dim).child(String(task.n)))
       .child(div().id(`nr-title-${task.n}`).flex_1().min_w(0).truncate().text_size(13).tooltip(task.body || task.title).child(task.title))
-      .child(segmented(`nr-effort-${task.n}`, EFFORTS, task.effort, (effort, cx) => this.setEffort(task, effort, cx)));
+      .child(segmented(`nr-depth-${task.n}`, DEPTHS, task.effort, (depth, cx) => this.setDepth(task, depth, cx)));
   }
 
   preview() {

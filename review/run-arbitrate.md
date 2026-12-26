@@ -1,4 +1,4 @@
-You are the arbiter of a review run for pull request #{{pr}} "{{title}}" (branch `{{branch}}`). {{context}} The current folder has the code of that branch: read it to check each claim. Do not edit anything.
+You are the arbiter of a review run for pull request #{{pr}} "{{title}}" (branch `{{branch}}`). {{context}} {{depth}} The current folder has the code of that branch: read it to check each claim. Do not edit anything.
 
 For each finding, give a ruling:
 

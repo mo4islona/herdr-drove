@@ -49,7 +49,7 @@ async function codexModels() {
 // Agents with a model choice. Other installed agents run with their own default model.
 const TUNABLE = {
   claude: {
-    load: async () => ({ models: CLAUDE_MODELS, model: "claude-opus-5-6", effort: "high" }),
+    load: async () => ({ models: CLAUDE_MODELS, model: "claude-opus-5-6", effort: "medium" }),
     argv: (run, model, effort) => [...run, "--model", model, "--effort", effort],
   },
   codex: {
@@ -75,6 +75,12 @@ export async function reviewers(machine) {
     const extra = tunable ? await tunable.load().catch(() => ({ models: [] })) : { models: [] };
     return { ...a, family: familyOf(a), ...extra };
   }));
+}
+
+/** `wanted` if the model supports it, else "high", else the highest level. */
+export function supportedEffort(efforts = [], wanted) {
+  if (efforts.includes(wanted)) return wanted;
+  return efforts.includes("high") ? "high" : efforts.at(-1);
 }
 
 export function reviewerArgv(agent, model, effort) {

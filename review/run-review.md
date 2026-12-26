@@ -9,7 +9,7 @@ Check four things, in this order:
 3. **Reuse.** Flag new code that duplicates a helper, type or pattern that already exists in the repo.
 4. **Comments.** Flag a new comment that only restates the code, and a new public API item with no doc comment.
 
-Verify each finding against the code before you report it. For each finding give `file:line`, what is wrong, a concrete failure or cost, and the fix. The findings with severity {{block}} block this task.
+Verify each finding against the code before you report it. For each finding give `file:line`, what is wrong, a concrete failure or cost, and the fix.
 
 Give each bug an impact:
 - `high`: data loss, a wrong result that users see, a security hole, or a crash in a main path.

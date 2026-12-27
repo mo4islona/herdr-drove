@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
@@ -99,6 +99,8 @@ export class RunPanel {
     this.id = props().id;
     this.opened = new Set();
     this.repoUrl = null;
+    this.scroll = ScrollHandle.new();
+    this.scrolledTab = null;
     cx.timer.every(5000, (cx) => cx.notify());
     cx.timer.every(WATCH_MS, (cx) => {
       if (this.onScreen()) cx.notify();
@@ -357,6 +359,30 @@ export class RunPanel {
     return panes().some((p) => p.tab === tab && panelPanes.includes(p.pane));
   }
 
+  /** The row of the task that the slot of the shown tab works on, or -1 in a tab with no slot task. */
+  slotTaskRow(run) {
+    const tab = shownTab();
+    const slot = (run.slots ?? []).find((s) => s.tab === tab);
+    if (!slot) return -1;
+
+    return run.tasks.findIndex((t) => t.slot === slot.k && (t.state === "active" || t.state === "needs"));
+  }
+
+  // When a slot tab shows, its panel goes to the slot's task: the list of all tasks can start far above it.
+  scrollToSlotTask(run) {
+    if (!this.onScreen()) {
+      this.scrolledTab = null;
+      return;
+    }
+
+    const tab = shownTab();
+    if (this.scrolledTab === tab) return;
+
+    this.scrolledTab = tab;
+    const row = this.slotTaskRow(run);
+    if (row >= 0) this.scroll.scroll_to_item(row);
+  }
+
   // Only a panel on screen gets a size, so the drove panel in the shown tab is this one.
   // Right after its tab shows, it takes the stored sizes; later changes are the person's, and become the stored sizes.
   syncSplits(run, cx) {
@@ -445,11 +471,12 @@ export class RunPanel {
       this.syncSplits(run, cx);
     };
     this.syncSplits(run, cx);
+    this.scrollToSlotTask(run);
 
     return v_flex().id("run-panel").size_full().min_h(0).bg(t.surface).text_color(t.foreground)
       .on_size_change(measure)
       .child(this.header(run))
-      .child(v_flex().id("run-tasks").flex_1().min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("run-tasks").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
         .children(run.tasks.map((task) => this.row(run, task))));
   }
 }

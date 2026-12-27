@@ -281,6 +281,36 @@ describe("the full test set", () => {
   });
 });
 
+describe("the tests of the write and fix steps", () => {
+  async function prompts(options) {
+    const d = drove([{}], options);
+    await d.schedule();
+    const write = d.task().outbox.text;
+
+    d.set({ state: "active", step: "decide", round: 1, pr: 7, branch: "b", outbox: null });
+    d.write("r1.json", { findings: [finding("F1")] });
+    host.answers = [{ verdict: "fix", blocking: ["F1"], summary: "F1 is real." }];
+    await d.tick();
+    return [write, d.task().outbox.text];
+  }
+
+  it("are only the near ones when the drove merges", async () => {
+    for (const text of await prompts({ merge: "squash" })) {
+      expect(text).toContain("Run only the tests near your change");
+      expect(text).toContain("after the approval and before the merge");
+      expect(text).not.toContain("{{");
+    }
+  });
+
+  it("cover the change when no verify step follows", async () => {
+    for (const text of await prompts({ merge: null })) {
+      expect(text).toContain("Run only the tests that cover your change.");
+      expect(text).not.toContain("before the merge");
+      expect(text).not.toContain("{{");
+    }
+  });
+});
+
 describe("the full test set every N merged tasks", () => {
   const merged = (d, ...ns) => { for (const n of ns) d.set({ state: "approved", step: null, pr: 6 + n, branch: `b${n}`, verified: true, merged: Date.now() }, n); };
 
@@ -288,7 +318,18 @@ describe("the full test set every N merged tasks", () => {
     const d = drove([{}], { checkEvery: 10 });
     d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
     await d.tick();
-    expect(d.task().outbox.text).toContain("Do not run the full test set: the drove runs it after every 10 merged tasks.");
+    expect(d.task().outbox.text).toContain("the drove runs them with the full test set after every 10 merged tasks.");
+  });
+
+  // Repo notes can ask for heavy self-checks after each change; run per task, they make each verify step a full run.
+  it("leaves the repo-wide self-checks to the check task", async () => {
+    const d = drove([{}], { checkEvery: 10 });
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+
+    const text = d.task().outbox.text;
+    expect(text).toContain("Do not run the full test set or the self-check commands of the whole repo");
+    expect(text).not.toContain("the self-checks that the repo's notes ask for");
   });
 
   it("keeps the full test set in the verify step of a drove from before", async () => {

@@ -105,6 +105,15 @@ Constants at the top of `review/run.js`:
 
 The prompts are the `*.md` templates in `review/`. `run-*.md` are the drove templates.
 
+## Tests
+
+```sh
+npm install
+npm test
+```
+
+The tests run without Herdr: `tests/fake/` replaces its modules, and no agent or GitHub call is real.
+
 ## Notes
 
 - Saving a file in the mod folder reloads the mod. Do not edit it while a drove sends a prompt.

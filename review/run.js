@@ -317,7 +317,7 @@ async function startTask(run, task, slot = slotOf(run, task)) {
     ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
     : await template("run-write", {
       n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), total: String(run.tasks.length), title: task.title, body,
-      base, from, file: fileOf(run, task, "write.json"),
+      base, from, file: fileOf(run, task, "write.json"), tests: testRule(run),
     });
 
   // An author that did a task before gets a new session. Slot 1's first task keeps the session, which can hold the plan.
@@ -386,6 +386,23 @@ async function openTaskReviewer(run, task) {
   return splitPane(author, "right", `Review · task ${task.n}`, reviewerArgvFor(run, task));
 }
 
+const TEST_PLACE = "Run them where the repo notes say tests run (for example a test server in `CLAUDE.local.md`).";
+
+// The tests of the write and fix steps. Only a drove that merges has a verify step, which runs the wider set.
+function testRule(run) {
+  if (!run.merge) {
+    return `Run only the tests that cover your change. ${TEST_PLACE} Do not run the full test set, also when the repo notes ask for it after each change: the drove runs it.`;
+  }
+
+  return [
+    "Run only the tests near your change: the tests that you added or changed, the test files of the code that you changed, and the build, type check and lint of that code.",
+    TEST_PLACE,
+    "Do not run wider tests, the full test set or the self-check commands of the whole repo, also when the task or the repo notes ask for them: the drove runs the wider tests one time, after the approval and before the merge.",
+    "Still write each test and self-check that the task or the repo notes ask for, and run the new ones.",
+    "In the PR, name the tests that you ran, and write that the wider tests run before the merge.",
+  ].join(" ");
+}
+
 // The author answers every open finding, so no finding stays without an answer.
 // A finding that the arbiter dropped gets a rejection with the arbiter's reason; else the reviewer keeps it open and it blocks again.
 async function startFix(run, task, ids, note = "", who = "The person") {
@@ -408,6 +425,7 @@ async function startFix(run, task, ids, note = "", who = "The person") {
   const text = await template("run-fix", {
     ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), review: fileOf(run, task, `r${task.round}.md`),
     ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
+    tests: testRule(run),
   });
   updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional, ...droppedIds] } });
   queue(run, task, authorOf(run, task), text, reply);
@@ -443,7 +461,7 @@ async function startVerify(run, task) {
   const scope = task.syncs
     ? "The tests of this PR passed before the merge conflict. Run only the tests that cover the files with conflicts, also the tests of code that calls them. Do not run the full test set."
     : run.checkEvery
-    ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). Do not run the full test set: the drove runs it after every ${run.checkEvery} merged tasks.`
+    ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, and the build, type check and lint of that code, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). The write step ran only the tests near the change. Do not run the full test set or the self-check commands of the whole repo, also when the task or the repo notes ask for them after each change: the drove runs them with the full test set after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
   await freeBranch(run, task);
   const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;

@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, TextView } from "gpui-base";
 import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
@@ -33,13 +33,17 @@ const STEP_TEXT = {
 const NEEDS_ACTIONS = {
   dispute: [["reviewer", "Reviewer is right", true], ["author", "Author is right"], ["more", "One more round"], ["skip", "Skip"]],
   limit: [["more", "One more round", true], ["author", "Approve as is"], ["skip", "Skip"]],
+  circle: [["more", "One more round", true], ["author", "Approve as is"], ["skip", "Skip"]],
   stalled: [["retry", "Send again", true], ["skip", "Skip"]],
   closed: [["retry", "Send again", true], ["skip", "Skip"]],
   tests: [["fix", "Fix the failures", true], ["retry", "Run the tests again"], ["force", "Merge anyway"], ["skip", "Skip"]],
   merge: [["merge", "Merge again", true], ["merged", "I merged it"], ["leave", "Leave it open"]],
 };
 
-const HISTORY_LABEL = { write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict" };
+// The orchestrator's note becomes the main choice: it changes the method, where one more round repeats it.
+const withNote = (actions) => [["steer", "Send with the note", true], ...actions.map(([action, text]) => [action, text])];
+
+const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict" };
 
 // The state colors of the design: green approved, amber in work.
 const APPROVED = "#6cc08b";
@@ -253,11 +257,15 @@ export class RunPanel {
         ["skip", "Skip"],
       ]
       : NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
+    const choices = task.needs?.note ? withNote(actions) : actions;
+    const report = task.needs?.report;
 
     return v_flex().gap(8)
-      .child(div().text_size(12.5).text_color(t.foreground).child(task.needs?.summary ?? ""))
+      .child(report
+        ? TextView.markdown(`rp-report-${task.n}`, report).selectable(true)
+        : div().text_size(12.5).text_color(t.foreground).child(task.needs?.summary ?? ""))
       .child(h_flex().gap(6).flex_wrap()
-        .children(actions.map(([action, text, primary]) => button(`rp-${action}-${task.n}`, this.busy ? "…" : text,
+        .children(choices.map(([action, text, primary]) => button(`rp-${action}-${task.n}`, this.busy ? "…" : text,
           { primary: Boolean(primary), enabled: !this.busy }, (_e, cx) => this.act(run, task, action, cx)))))
       .child(this.links(run, task));
   }

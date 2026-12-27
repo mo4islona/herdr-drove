@@ -503,7 +503,8 @@ async function decide(run, task) {
   const blocks = (id) => preset.block.includes(severity.get(id));
   const dispute = [...new Set([...(out.disputed ?? []), ...disputed(review, reply)])].filter(blocks);
   const summary = String(out.summary ?? "");
-  updateTask(run.id, task.n, { decision: { ...out, blocking, disputed: dispute, round: task.round } });
+  const streaks = streaksOf(task, review, reply);
+  updateTask(run.id, task.n, { decision: { ...out, blocking, disputed: dispute, round: task.round }, streaks });
   log(run, task, "decision", summary);
 
   if (dispute.length) {
@@ -522,6 +523,12 @@ async function decide(run, task) {
     return;
   }
 
+  const circling = blocking.filter((id) => (streaks[id] ?? 0) >= CIRCLE);
+  if (circling.length) {
+    await steer(run, { ...task, streaks }, circling, blocking, summary);
+    return;
+  }
+
   if (task.round >= task.maxRounds) {
     await arbitrate(run, task, { review, reply, dispute: blocking, blocking, summary, limit: true });
     return;
@@ -531,6 +538,68 @@ async function decide(run, task) {
 
 const MINOR = ["reuse", "comment", "nit"];
 
+// The reviewer kept a finding this many times in a row after the author said "fixed": the fixes go in circles.
+const CIRCLE = 3;
+
+/** For each finding, how many rounds in a row the reviewer kept it after the author's "fixed". */
+function streaksOf(task, review, reply) {
+  const fixed = new Set((reply?.findings ?? []).filter((f) => f.action === "fixed").map((f) => f.id));
+  const before = task.streaks ?? {};
+  const streaks = {};
+  for (const f of review.findings ?? []) {
+    const keptAfterFix = f.status === "kept" && fixed.has(f.id);
+    if (keptAfterFix) streaks[f.id] = (before[f.id] ?? 0) + 1;
+  }
+  return streaks;
+}
+
+// One more fix of the same kind gives one more case of the same fault. So the orchestrator reads the whole
+// history and tells the author a different method, once. A finding that still circles after that goes to the person.
+async function steer(run, task, circling, blocking, summary) {
+  const steered = task.steered ?? {};
+  const again = circling.some((id) => steered[id] !== undefined);
+  const context = `These findings go in circles: the reviewer kept each one ${CIRCLE} or more rounds in a row after the author fixed it.`;
+  const report = await reportOf(run, task, circling, again ? "circle" : "limit", context);
+
+  if (again || !report?.note) {
+    return askPerson(run, task, "circle", circling, report, report?.pattern || summary || `${circling.join(", ")} go in circles.`);
+  }
+
+  const maxRounds = Math.max(task.maxRounds, task.round + 1);
+  const marks = Object.fromEntries(circling.map((id) => [id, task.round]));
+  updateTask(run.id, task.n, { steered: { ...steered, ...marks }, maxRounds });
+  log(run, task, "steer", `${circling.join(", ")} go in circles. ${report.pattern ?? ""} The author gets a different method: ${report.note}`.trim());
+  await startFix(run, { ...task, maxRounds }, blocking, report.note, "The orchestrator");
+}
+
+// The choices that the panel shows for each reason, so the report can explain them.
+const CHOICES = {
+  limit: ["Send with the note", "One more round", "Approve as is", "Skip"],
+  circle: ["Send with the note", "One more round", "Approve as is", "Skip"],
+  dispute: ["Send with the note", "Reviewer is right", "Author is right", "One more round", "Skip"],
+};
+
+/** The orchestrator's readable report on these findings: `{ pattern, note, report }`, or null when it fails. */
+async function reportOf(run, task, ids, reason, context) {
+  const files = [];
+  for (let r = 1; r <= task.round; r++) {
+    files.push(fileOf(run, task, `r${r}.md`));
+    if (r < task.round) files.push(fileOf(run, task, `r${r}-reply.json`));
+  }
+
+  const out = await orchestrate("run-report", {
+    ...prVars(task), n: String(task.n), title: task.title, ids: ids.join(", "), context,
+    files: files.map((f) => `\`${f}\``).join(", "), choices: CHOICES[reason].join(", "),
+  }, slotOf(run, task).cwd, [run.dir], run.orchestrator ?? ORCHESTRATOR).catch(() => null);
+  if (!out) return null;
+
+  return { pattern: String(out.pattern ?? ""), note: String(out.note ?? "").trim(), report: String(out.report ?? "").trim() };
+}
+
+function askPerson(run, task, reason, ids, report, summary) {
+  needYou(run, task, reason, summary, { findings: ids, report: report?.report || null, note: report?.note || null });
+}
+
 // The orchestrator reads the branch and rules on each disputed finding. The person gets only the findings
 // that the code cannot settle. Two arbitrations per task at most, so the models cannot loop for ever.
 const MAX_ARBITRATIONS = 2;
@@ -538,14 +607,17 @@ const MAX_ARBITRATIONS = 2;
 // `limit`: the round limit came with blocking findings, and no model rejected them.
 async function arbitrate(run, task, { review, reply, dispute, blocking, summary, limit = false }) {
   const reason = limit ? "limit" : "dispute";
-  const toPerson = (ids, text) => needYou(run, task, reason, text || summary || "The models disagree on a finding.", { findings: ids });
-  if ((task.arbitrations ?? 0) >= MAX_ARBITRATIONS) {
-    return toPerson(dispute, limit ? "The round limit came, and the arbiter ruled twice already." : "The arbiter ruled twice already, and the models still disagree.");
-  }
-
   const context = limit
     ? `The review reached its round limit (${task.round} of ${task.maxRounds}), and these findings still block the task. For each one, decide if it is worth one more round.`
     : "The author and the reviewer disagree on these findings.";
+
+  const toPerson = async (ids, text) => {
+    const report = await reportOf(run, task, ids, reason, context);
+    askPerson(run, task, reason, ids, report, text || summary || "The models disagree on a finding.");
+  };
+  if ((task.arbitrations ?? 0) >= MAX_ARBITRATIONS) {
+    return toPerson(dispute, limit ? "The round limit came, and the arbiter ruled twice already." : "The arbiter ruled twice already, and the models still disagree.");
+  }
 
   const out = await orchestrate("run-arbitrate", {
     ...prVars(task), title: task.title, ids: dispute.join(", "), context, depth: PRESETS[task.effort].judge,
@@ -979,10 +1051,11 @@ export async function resolve(run, task, action, note = "") {
     return;
   }
 
-  if (action === "more") {
+  if (action === "more" || action === "steer") {
+    const withNote = action === "steer" ? task.needs?.note ?? "" : note;
     updateTask(run.id, task.n, extra);
-    log(run, task, "you", "One more round");
-    await startFix(run, { ...task, ...extra }, task.decision?.blocking ?? findings, note);
+    log(run, task, "you", action === "steer" ? "One more round with the orchestrator's note" : "One more round");
+    await startFix(run, { ...task, ...extra }, task.decision?.blocking ?? findings, withNote);
   }
 }
 

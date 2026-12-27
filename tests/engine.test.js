@@ -84,6 +84,81 @@ describe("the review depth", () => {
   });
 });
 
+describe("a finding that goes in circles", () => {
+  const REPORT = { pattern: "Each fix blocks one spelling.", note: "Use a list of allowed uses.", report: "**Status:** F1 circles." };
+
+  // Round `round` keeps F1 after the author's "fixed" in the round before.
+  function keptAgain(round, patch = {}) {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "decide", pr: 7, branch: "b", round, maxRounds: round, ...patch });
+    d.write(`r${round}.json`, { findings: [finding("F1", "bug", "kept")] });
+    d.write(`r${round - 1}-reply.json`, { findings: [{ id: "F1", action: "fixed", reason: "Blocked it." }] });
+    return d;
+  }
+
+  it("counts the rounds in a row that keep a finding after a fix", async () => {
+    const d = keptAgain(3, { streaks: { F1: 1, F2: 4 }, maxRounds: 5 });
+    host.answers = [{ verdict: "fix", blocking: ["F1"] }];
+
+    await d.tick();
+    expect(d.task().streaks).toEqual({ F1: 2 });
+    expect(d.task().step).toBe("fix");
+  });
+
+  it("gives the author a different method from the orchestrator, once", async () => {
+    const d = keptAgain(4, { streaks: { F1: 2 } });
+    const prompts = orchestratorPrompts([{ verdict: "fix", blocking: ["F1"] }, REPORT]);
+
+    await d.tick();
+    expect(prompts[1]).toContain("t1-r1.md");
+    expect(prompts[1]).toContain("t1-r3-reply.json");
+    expect(d.task()).toMatchObject({ state: "active", step: "fix", steered: { F1: 4 }, maxRounds: 5 });
+    expect(d.task().history.at(-1)).toMatchObject({ kind: "steer" });
+
+    await d.tick();
+    expect(sentTo("author").at(-1)).toContain("The orchestrator decided: Use a list of allowed uses.");
+  });
+
+  it("goes to the person with the report when it still circles after the new method", async () => {
+    const d = keptAgain(5, { streaks: { F1: 3 }, steered: { F1: 4 }, maxRounds: 6 });
+    host.answers = [{ verdict: "fix", blocking: ["F1"] }, REPORT];
+
+    await d.tick();
+    expect(d.task()).toMatchObject({ state: "needs" });
+    expect(d.task().needs).toMatchObject({ reason: "circle", findings: ["F1"], report: REPORT.report, note: REPORT.note });
+  });
+});
+
+describe("a report for the person", () => {
+  it("comes with a round limit, and its note goes to the author on Send with the note", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "decide", pr: 7, branch: "b", round: 3, maxRounds: 3, arbitrations: 2 });
+    d.write("r3.json", { findings: [finding("F1")] });
+    host.answers = [
+      { verdict: "fix", blocking: ["F1"] },
+      { pattern: "The fixes converge.", note: "Cover the alias too.", report: "### F1 · Finding F1" },
+    ];
+
+    await d.tick();
+    expect(d.task().needs).toMatchObject({ reason: "limit", report: "### F1 · Finding F1", note: "Cover the alias too." });
+
+    await resolve(d.now(), d.task(), "steer");
+    await d.tick();
+    expect(sentTo("author").at(-1)).toContain("The person decided: Cover the alias too.");
+  });
+
+  it("falls back to the short summary when the orchestrator gives no report", async () => {
+    const d = drove([{}]);
+    d.set({ state: "active", step: "decide", pr: 7, branch: "b", round: 3, maxRounds: 3, arbitrations: 2 });
+    d.write("r3.json", { findings: [finding("F1")] });
+    host.answers = [{ verdict: "fix", blocking: ["F1"] }, "no json here"];
+
+    await d.tick();
+    expect(d.task().needs).toMatchObject({ reason: "limit", report: null, note: null });
+    expect(d.task().needs.summary).toContain("round limit");
+  });
+});
+
 describe("a finding that the arbiter dropped", () => {
   it("goes to the author with the arbiter's reason, so the reviewer can close it", async () => {
     const d = drove([{}]);

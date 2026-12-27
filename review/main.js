@@ -10,6 +10,7 @@ import { runs, runById, tickTask, schedule, failTask, openTasks, updateRun, draf
 import { RunPanel } from "./panel.js";
 import { NewRun } from "./newrun.js";
 import { Reviews } from "./reviews.js";
+import { Decision } from "./decision.js";
 
 const NOTES = {
   ready: (job) => ({
@@ -403,7 +404,7 @@ class Button {
   }
 }
 
-const VIEWS = { launch: Launch, result: Result, run: RunPanel, newrun: NewRun, reviews: Reviews };
+const VIEWS = { launch: Launch, result: Result, run: RunPanel, newrun: NewRun, reviews: Reviews, decision: Decision };
 
 export default class Review extends View {
   init(_props, cx) {

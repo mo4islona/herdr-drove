@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
@@ -42,6 +42,22 @@ const NEEDS_ACTIONS = {
 
 // The orchestrator's note becomes the main choice: it changes the method, where one more round repeats it.
 const withNote = (actions) => [["steer", "Send with the note", true], ...actions.map(([action, text]) => [action, text])];
+
+/** The buttons for a task that needs the person: `[action, text, primary]`. */
+export function choicesOf(run, task) {
+  const reviewer = task.reviewerSwap ?? run.reviewer;
+  const actions = task.needs?.reason === "reviewer"
+    ? [
+      ["new-reviewer", `New ${reviewer.agent.name} reviewer`, true],
+      ...(reviewer.agent.key === "claude" ? [] : [["claude-reviewer", "Review with Claude"]]),
+      ["skip", "Skip"],
+    ]
+    : NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
+  return task.needs?.note ? withNote(actions) : actions;
+}
+
+// The report's first line, "**Status:** ...", without the label.
+const statusOf = (report) => report.match(/\*\*Status:\*\*\s*(.+)/)?.[1]?.trim() ?? "";
 
 const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict" };
 
@@ -249,22 +265,20 @@ export class RunPanel {
 
   needsBody(run, task) {
     const t = theme();
-    const reviewer = task.reviewerSwap ?? run.reviewer;
-    const actions = task.needs?.reason === "reviewer"
-      ? [
-        ["new-reviewer", `New ${reviewer.agent.name} reviewer`, true],
-        ...(reviewer.agent.key === "claude" ? [] : [["claude-reviewer", "Review with Claude"]]),
-        ["skip", "Skip"],
-      ]
-      : NEEDS_ACTIONS[task.needs?.reason] ?? NEEDS_ACTIONS.stalled;
-    const choices = task.needs?.note ? withNote(actions) : actions;
     const report = task.needs?.report;
+    const line = (report && statusOf(report)) || task.needs?.summary || "";
+    // The report has tables: it opens in a wide view, and the panel keeps one line of it.
+    const readReport = () => openOverlay({
+      mod: "review", kind: "dialog", width: 980, height: 820,
+      props: { view: "decision", id: run.id, n: task.n },
+    });
+    const reportButton = report ? [button(`rp-report-${task.n}`, "Read the report", { primary: true }, readReport)] : [];
+    const choices = choicesOf(run, task).map(([action, text, primary]) => [action, text, primary && !report]);
 
     return v_flex().gap(8)
-      .child(report
-        ? TextView.markdown(`rp-report-${task.n}`, report).selectable(true)
-        : div().text_size(12.5).text_color(t.foreground).child(task.needs?.summary ?? ""))
+      .child(div().text_size(12.5).text_color(t.foreground).child(line))
       .child(h_flex().gap(6).flex_wrap()
+        .children(reportButton)
         .children(choices.map(([action, text, primary]) => button(`rp-${action}-${task.n}`, this.busy ? "…" : text,
           { primary: Boolean(primary), enabled: !this.busy }, (_e, cx) => this.act(run, task, action, cx)))))
       .child(this.links(run, task));

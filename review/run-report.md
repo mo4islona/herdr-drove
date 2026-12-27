@@ -28,6 +28,7 @@ Then write the JSON fields:
 | 1 | <short> | <short> |
 
 **Pattern:** <one sentence>
+
 **My view:** <who is right, and why, in two sentences at most>
 
 ### Your choices

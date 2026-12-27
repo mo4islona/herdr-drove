@@ -237,6 +237,14 @@ describe("an agent that does not go on", () => {
     expect(d.task().state).toBe("active");
   });
 
+  it("needs the person when only its turn summary names shell commands", async () => {
+    const d = waiting();
+    setAgent("author", { status: "done", turn: 1 });
+    screen("Searched for 2 patterns, ran 5 shell commands · 1 failed\nTask 59 is not done.\nauto mode on (shift+tab to cycle)");
+    await d.tick();
+    expect(d.task().needs).toMatchObject({ reason: "stalled" });
+  });
+
   it("is left alone at a permission prompt, but a refusal needs the person", async () => {
     const d = waiting({ step: "review", round: 1 });
     setAgent("author", { status: "blocked" });

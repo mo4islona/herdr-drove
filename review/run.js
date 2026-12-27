@@ -895,7 +895,8 @@ async function refused(terminal) {
 // Claude shows "· 1 shell" in its footer then.
 async function backgroundWork(terminal) {
   const screen = (await exec("hc", ["read", terminal, "--lines", "8"]).catch(() => null))?.stdout ?? "";
-  return /\b\d+ (shells?|background tasks?)\b/.test(screen);
+  // Only the footer form "· 1 shell": a turn summary such as "ran 5 shell commands" is no running job.
+  return /·\s*\d+ (shells?|background tasks?)\b(?! command)/.test(screen);
 }
 
 async function advance(run, task) {

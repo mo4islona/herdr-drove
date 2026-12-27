@@ -738,8 +738,11 @@ while read -r wt; do
 done
 git -C "$root" worktree prune`;
 
-// After a merge, also the local and the remote branch go. Git keeps a branch that is checked out anywhere.
-const CLEAN_TASK = `${FREE_BRANCH}
+// After a merge, also the local and the remote branch go. Git keeps a branch that is checked out anywhere,
+// and the author's slot still has it: the slot lets it go and keeps its files.
+export const CLEAN_TASK = `${FREE_BRANCH}
+git -C "$root" worktree list --porcelain | awk -v b="branch refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0==b{print w}' |
+while read -r wt; do git -C "$wt" switch --quiet --detach 2>/dev/null; done
 git -C "$root" branch -D "$branch" 2>/dev/null
 git -C "$root" push --quiet origin --delete "$branch" 2>/dev/null
 exit 0`;

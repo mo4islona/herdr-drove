@@ -13,7 +13,7 @@ Check four things, in this order:
 3. **Reuse.** Flag new code that duplicates a helper, type or pattern that already exists in the repo. Name the existing code to use instead.
 4. **Comments.** A comment must state only what the code cannot show: a non-obvious constraint, an invariant, or why the code does not use the obvious way.
    - Flag a new comment that restates the code, narrates the change, or justifies it to a reviewer. The fix is to delete it.
-   - Flag a new public API item (an exported function, type, class, interface or option) that has no doc comment. Give the doc comment to add.
+   - Flag a new item of the deliberate public API: an SDK or library interface that users call, a user-facing endpoint, a CLI command or option, or a user config key, that has no doc comment. Give the doc comment to add. Do not flag code that is public only for other modules or crates of the repo, for example a `pub` item of an internal Rust crate: a missing doc comment there is not a finding.
 
 Rules:
 

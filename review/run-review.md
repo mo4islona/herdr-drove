@@ -9,7 +9,7 @@ Check four things, in this order:
 1. **Bugs.** Logic errors, unhandled edge cases, wrong error handling, races, resource leaks, security holes, broken contracts with callers.
 2. **Complexity.** Judge the whole change against its base branch. Say what it adds in total, and whether a much simpler design gives the same guarantees. Flag abstractions, layers or options that the change does not need today.
 3. **Reuse.** Flag new code that duplicates a helper, type or pattern that already exists in the repo.
-4. **Comments.** Flag a new comment that only restates the code, and a new public API item with no doc comment.
+4. **Comments.** Flag a new comment that only restates the code, and a new item of the deliberate public API: an SDK or library interface that users call, a user-facing endpoint, a CLI command or option, or a user config key, with no doc comment. Do not flag code that is public only for other modules or crates of the repo, for example a `pub` item of an internal Rust crate: a missing doc comment there is not a finding.
 
 Verify each finding against the code before you report it. For each finding give `file:line`, what is wrong, a concrete failure or cost, and the fix.
 

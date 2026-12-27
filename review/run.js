@@ -657,12 +657,15 @@ async function fileExists(path, machine) {
   return Boolean(await readTextFile(path, { on: machine }).catch(() => null));
 }
 
+/** A task that a later task can build on: skipped, or approved and also merged when the drove merges. */
+const isFinished = (run, t) => t.state === "skipped" || (t.state === "approved" && (!run.merge || t.merged || t.mergeLeft));
+
 /** The queued tasks that can start now, in plan order. One at a time keeps the plain plan order. */
 function readyTasks(run) {
   const queued = run.tasks.filter((t) => t.state === "queued");
   if (parallelOf(run) === 1) return [queued.find((t) => t.checkpoint) ?? queued[0]].filter(Boolean);
 
-  const finished = (dep) => dep.state === "skipped" || (dep.state === "approved" && (!run.merge || dep.merged || dep.mergeLeft));
+  const finished = (dep) => isFinished(run, dep);
   const ready = queued.filter((t) => {
     if (t.checkpoint) return true;
     if (t.after === "all") return run.tasks.every((x) => x.n === t.n || finished(x));
@@ -878,7 +881,65 @@ export async function tickTask(run, n) {
     return;
   }
 
-  if (stopped && late && !(await backgroundWork(wait.terminal))) needYou(run, task, "stalled", `The agent stopped and did not write ${wait.file}.`);
+  if (stopped && late && !(await backgroundWork(wait.terminal))) await triage(run, task, wait);
+}
+
+// Automatic choices for one step at most, so a wrong choice cannot loop: then the person decides.
+const MAX_TRIAGES = 2;
+
+// An agent that stops with no file usually says why in its last message. The orchestrator reads it and picks
+// the next step, so a task that only waits for other tasks does not sit with the person.
+async function triage(run, task, wait) {
+  const missing = `The agent stopped and did not write ${wait.file}.`;
+  const key = `${task.step}:${task.round ?? 0}`;
+  const tries = task.triaged?.[key] ?? 0;
+  if (tries >= MAX_TRIAGES) return needYou(run, task, "stalled", missing);
+
+  updateTask(run.id, task.n, { triaged: { ...(task.triaged ?? {}), [key]: tries + 1 } });
+  const out = await askOrchestrator(run, task, wait).catch(() => null);
+  if (!out) return needYou(run, task, "stalled", missing);
+  const summary = String(out.summary ?? "").trim() || missing;
+
+  if (out.action === "wait") {
+    const waits = waitsOf(run, task, out.waitsFor);
+    if (waits) {
+      updateTask(run.id, task.n, { state: "queued", step: null, wait: null, outbox: null, slot: null, started: null, ...waits });
+      log(run, task, "steer", summary);
+      return;
+    }
+  }
+
+  if (out.action === "again") {
+    log(run, task, "steer", summary);
+    const fresh = runById(run.id);
+    return resolve(fresh, fresh.tasks.find((t) => t.n === task.n), "retry");
+  }
+
+  needYou(run, task, "stalled", summary, { report: String(out.report ?? "").trim() || null });
+}
+
+async function askOrchestrator(run, task, wait) {
+  const screen = (await exec("hc", ["read", wait.terminal, "--lines", "80"]).catch(() => null))?.stdout ?? "";
+  const open = run.tasks
+    .filter((t) => t.n !== task.n && !isFinished(run, t))
+    .map((t) => `${t.n}: ${t.title} [${t.state}${t.step ? `, ${t.step}` : ""}]`);
+  const waitRule = task.step === "write" ? "" : "Not in this step: the task has a PR already, so do not choose `wait`.";
+
+  return orchestrate("run-stopped", {
+    n: String(task.n), title: task.title, step: task.step ?? "", file: wait.file, body: task.body || "(no text)",
+    open: open.join("\n") || "(none)", screen: screen.trim(), base: run.base ?? "main", waitRule,
+  }, run.cwd, [run.dir], run.orchestrator ?? ORCHESTRATOR);
+}
+
+/** The orchestrator's `waitsFor` as task fields, or null when it names no open task to wait for. */
+function waitsOf(run, task, waitsFor) {
+  if (task.step !== "write") return null;
+  if (waitsFor === "all") return { after: "all" };
+
+  const open = new Set(run.tasks.filter((t) => t.n !== task.n && !isFinished(run, t)).map((t) => t.n));
+  const ids = (Array.isArray(waitsFor) ? waitsFor : []).map(Number).filter((n) => open.has(n));
+  if (ids.length === 0) return null;
+  return { waitsFor: [...new Set([...(task.waitsFor ?? []), ...ids])] };
 }
 
 const REFUSALS = [

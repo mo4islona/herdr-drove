@@ -245,6 +245,75 @@ describe("an agent that does not go on", () => {
     expect(d.task().needs).toMatchObject({ reason: "stalled" });
   });
 
+  describe("when it stops with no file, the orchestrator", () => {
+    // Tasks 1 and 2 are open; task 3 stopped in its write step.
+    function stopped(answer, patch = {}) {
+      const d = drove([{}, {}, {}]);
+      const wait = { terminal: "author", file: d.file("write.json", 3), turn: 0, since: Date.now() - 60000 };
+      d.set({ state: "active", step: "write", slot: 1, wait, ...patch }, 3);
+      setAgent("author", { status: "done", turn: 1 });
+      screen("Task 3 is not done: task 2 is not in main yet.");
+      const prompts = [];
+      host.programs.claude = (args) => {
+        prompts.push(args[args.indexOf("-p") + 1]);
+        return { code: 0, stdout: typeof answer === "string" ? answer : JSON.stringify(answer), stderr: "" };
+      };
+      return { d, prompts };
+    }
+
+    it("reads the agent's last message and the open tasks", async () => {
+      const { d, prompts } = stopped({ action: "person", summary: "It asks a question." });
+      await d.tick(3);
+      expect(prompts[0]).toContain("Task 3 is not done: task 2 is not in main yet.");
+      expect(prompts[0]).toContain("2: Task 2 [queued]");
+    });
+
+    it("puts a task that needs other tasks back in the queue, with those waits", async () => {
+      const { d } = stopped({ action: "wait", waitsFor: [2, 3, 9], summary: "It needs task 2." });
+      await d.tick(3);
+      expect(d.task(3)).toMatchObject({ state: "queued", step: null, wait: null, slot: null, waitsFor: [2] });
+      expect(d.task(3).history.at(-1)).toMatchObject({ kind: "steer", text: "It needs task 2." });
+    });
+
+    it("can make a task wait for all other tasks", async () => {
+      const { d } = stopped({ action: "wait", waitsFor: "all", summary: "It needs all tasks." });
+      await d.tick(3);
+      expect(d.task(3)).toMatchObject({ state: "queued", after: "all" });
+    });
+
+    it("asks the person when the waits name no open task", async () => {
+      const { d } = stopped({ action: "wait", waitsFor: [3, 9], summary: "It needs task 9." });
+      await d.tick(3);
+      expect(d.task(3).needs).toMatchObject({ reason: "stalled", summary: "It needs task 9." });
+    });
+
+    it("sends the same prompt again when the agent stopped for no reason", async () => {
+      const { d } = stopped({ action: "again", summary: "It ended its turn too early." });
+      await d.tick(3);
+      expect(d.task(3)).toMatchObject({ state: "active", step: "write" });
+      expect(d.task(3).triaged).toEqual({ "write:0": 1 });
+    });
+
+    it("gives the person a report for a question that only they can answer", async () => {
+      const { d } = stopped({ action: "person", summary: "It asks which commit to use.", report: "**Status:** It asks." });
+      await d.tick(3);
+      expect(d.task(3).needs).toMatchObject({ reason: "stalled", summary: "It asks which commit to use.", report: "**Status:** It asks." });
+    });
+
+    it("hands the step to the person after two automatic choices", async () => {
+      const { d, prompts } = stopped({ action: "again", summary: "Again." }, { triaged: { "write:0": 2 } });
+      await d.tick(3);
+      expect(prompts).toHaveLength(0);
+      expect(d.task(3).needs).toMatchObject({ reason: "stalled", summary: expect.stringContaining("write.json") });
+    });
+
+    it("does not let a task with a PR wait in the queue", async () => {
+      const { d } = stopped({ action: "wait", waitsFor: [2], summary: "It needs task 2." }, { step: "fix", round: 2, pr: 7 });
+      await d.tick(3);
+      expect(d.task(3)).toMatchObject({ state: "needs", step: "fix" });
+    });
+  });
+
   it("is left alone at a permission prompt, but a refusal needs the person", async () => {
     const d = waiting({ step: "review", round: 1 });
     setAgent("author", { status: "blocked" });

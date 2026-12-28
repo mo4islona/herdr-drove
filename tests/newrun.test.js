@@ -153,3 +153,24 @@ describe("the full test set choice", () => {
     expect(next.fullTests()).toBe("merge");
   });
 });
+
+describe("the run tab", () => {
+  const start = async () => {
+    host.shared["review.drafts"] = { tab1: { status: "ready", plan: "/code/plan.md", planBody: "# Plan", tasks: [{ n: 1, title: "A", body: "a", effort: "standard" }] } };
+    const view = Object.assign(dialog(), { base: "main" });
+    await view.launch();
+    return shared("review.runs")[0];
+  };
+
+  it("has only the run panel when the drove starts its own author", async () => {
+    const run = await start();
+
+    const tabs = host.execs.filter((e) => e.program === "herdr-app" && e.args[1] === "tab.new").map((e) => e.args);
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toContain("--mod");
+    const panel = host.panes.find((p) => p.pane === run.panel);
+    expect(panel).toMatchObject({ mod: "review", terminal: null });
+    expect(run).toMatchObject({ author: null, tab: panel.tab });
+    expect(run.authorArgv[0]).toBe("claude");
+  });
+});

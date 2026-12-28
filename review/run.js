@@ -1143,7 +1143,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, checkEvery = null, merge = "squash" }) {
+export function makeRun({ source, author, authorArgv = null, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, checkEvery = null, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -1155,6 +1155,7 @@ export function makeRun({ source, author, authorAgent, reviewer, orchestrator = 
     tab: source.tab,
     tabName: source.tabName,
     author,
+    authorArgv,
     authorAgent,
     reviewer,
     orchestrator,
@@ -1268,16 +1269,23 @@ async function ensureSlot(run, k, again = false) {
 
 // The author's own command line, so a slot author has the same model and flags, but not its session.
 async function slotArgv(run, slot) {
-  const res = await exec("hc", ["get", run.author, "--json"], { timeout: 20000 }).catch(() => null);
-  let argv = null;
-  try {
-    argv = JSON.parse(res?.stdout ?? "").foreground?.argv ?? null;
-  } catch {}
+  let argv = run.authorArgv ?? await liveArgv(run.author);
   argv = withoutSession(argv?.length ? argv : [authorKind(run) === "codex" ? "codex" : "claude"]);
 
   const rust = await exec("test", ["-f", `${slot.root}/Cargo.toml`], { on: run.machine }).catch(() => null);
   // One target folder for all slots gives each slot the programs that another branch built last.
   return rust?.code === 0 ? ["env", `CARGO_TARGET_DIR=${slot.worktree}/target`, ...argv] : argv;
+}
+
+async function liveArgv(terminal) {
+  if (!terminal) return null;
+
+  const res = await exec("hc", ["get", terminal, "--json"], { timeout: 20000 }).catch(() => null);
+  try {
+    return JSON.parse(res?.stdout ?? "").foreground?.argv ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function withoutSession(argv) {

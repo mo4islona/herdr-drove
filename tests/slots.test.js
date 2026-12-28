@@ -58,3 +58,17 @@ it("opens a second slot in a worktree and removes it at the end", async () => {
   expect(existsSync(join(root, "node_modules/left"))).toBe(true);
   expect(host.commands).toContainEqual({ name: "tab.close", args: { id: slot.tab } });
 });
+
+it("gives a slot the author command line of the drove when the run tab has no agent", async () => {
+  host.programs.hc = () => { throw new Error("no agent to ask"); };
+  const source = { cwd: root, space: "s1", tab: null, tabName: "aurora" };
+  const d = drove([{}, {}], { source, author: null, authorArgv: ["claude", "--model", "opus"], parallel: 2, ownCheckout: true });
+
+  await d.schedule();
+  const worktree = join(folder, ".herdr-worktrees/aurora-s1");
+  const opened = execsOf("herdr-app").find((e) => e.args[1] === "tab.new").args;
+  expect(JSON.parse(opened[opened.indexOf("--argv") + 1]))
+    .toEqual(["env", `CARGO_TARGET_DIR=${worktree}/target`, "claude", "--model", "opus"]);
+
+  await closeSlots(d.now());
+});

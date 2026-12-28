@@ -398,6 +398,8 @@ export class RunPanel {
     const author = slot?.author ?? run.author;
     const authorPane = panes().find((p) => p.tab === tab && p.terminal === author);
     const rightPane = panes().find((p) => p.tab === tab && p.terminal && p.terminal !== author);
+    // The panel alone fills the tab: its width is not a size to give to the other tabs.
+    if (!authorPane) return;
     // A row has one cell per column; terminals() gives no width.
     const cols = terminalRows(author, 0, 1)?.rows?.[0]?.cells?.length ?? null;
     const now = Date.now();

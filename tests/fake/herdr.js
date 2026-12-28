@@ -59,6 +59,11 @@ function herdrApp([, command, ...args]) {
   const option = (name) => args[args.indexOf(`--${name}`) + 1];
   const id = host.next++;
 
+  if (command === "tab.new" && args.includes("--mod")) {
+    host.panes.push({ pane: `panel${id}`, tab: `newtab${id}`, terminal: null, mod: option("mod") });
+    return ok(JSON.stringify({ tab: `newtab${id}`, pane: `panel${id}` }));
+  }
+
   if (command === "tab.new") {
     addAgent(`term${id}`, { tab: `newtab${id}` });
     return ok(JSON.stringify({ tab: `newtab${id}`, terminal: `term${id}` }));

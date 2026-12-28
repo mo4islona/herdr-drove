@@ -81,3 +81,8 @@ describe("migrate", () => {
     expect(migrate({ ...old, handedBack: true, authorWorked: true })).toEqual({ ...old, task: null, reviewTurn: 0, handedTurn: -1 });
   });
 });
+
+it("gives the saved tab for an agent with no terminal, not the tab of a mod pane", () => {
+  host.panes.push({ pane: "panel1", tab: "modtab", terminal: null, mod: "review" });
+  expect(tabOf(null, "saved")).toBe("saved");
+});

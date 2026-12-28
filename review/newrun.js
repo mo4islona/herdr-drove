@@ -3,7 +3,7 @@ import { v_flex, h_flex, InputState, Textarea, TextareaState, ScrollHandle } fro
 import { theme, props, closeOverlay, exec, readTextFile, pickFiles, shared, setShared } from "herdr";
 import { reviewers, defaultReviewer, reviewerArgv, supportedEffort } from "./jobs.js";
 import { PRESETS, ORCHESTRATOR, DEFAULT_PARALLEL, makeRun, addRun, updateRun, draftOf, saveDraft, dropDraft, planTitle } from "./run.js";
-import { openRunPanel, openTab } from "./start.js";
+import { openRunPanel, openRunTab } from "./start.js";
 import { Launch } from "./launch.js";
 import { agentSelect, effortSelect, sameOption, optionText } from "./picker.js";
 import { button, segmented, stepper, toggle } from "./ui.js";
@@ -407,16 +407,17 @@ export class NewRun {
     });
   }
 
-  // The tab's agent writes in this tab; another author starts in a new tab in the same folder.
-  async authorTerminal() {
+  // Each task runs in a slot tab with its own author. The run tab keeps the tab's agent, or has only the run panel:
+  // an author started there gets no task, so it shows an empty session.
+  authorOfRun() {
     const src = this.source;
     if (this.author.tab) {
       if (!src.terminal) throw new Error("No agent runs in this tab.");
-      return { terminal: src.terminal, tab: src.tab };
+      return { terminal: src.terminal, tab: src.tab, argv: null };
     }
 
     const { agent, model } = this.author;
-    return openTab(src.space, "Drove · author", src.cwd, reviewerArgv(agent, model?.id, this.effortOf("author")));
+    return { terminal: null, tab: null, argv: reviewerArgv(agent, model?.id, this.effortOf("author")) };
   }
 
   // The repo's default branch, not the checked-out one: a checked-out feature branch can be merged and gone before the drove ends.
@@ -439,7 +440,7 @@ export class NewRun {
     const base = this.base ?? await this.baseBranch();
     if (!base) throw new Error("The repo has no default branch.");
 
-    const { terminal, tab } = await this.authorTerminal();
+    const { terminal, tab, argv } = this.authorOfRun();
     const a = this.author.agent;
     const authorAgent = { key: a.key, label: this.author.model?.name ?? a.name, icon: a.icon ?? "icons/agent.svg", tint: a.tint ?? true };
     const r = this.reviewer;
@@ -453,15 +454,22 @@ export class NewRun {
     const orchestrator = { label: this.orchestrator.model.name, model: this.orchestrator.model.id, effort: this.effortOf("orchestrator") };
 
     const run = makeRun({
-      source: { ...src, terminal, tab }, author: terminal, authorAgent, reviewer, orchestrator,
+      source: { ...src, terminal, tab }, author: terminal, authorArgv: argv, authorAgent, reviewer, orchestrator,
       title: planTitle(this.draft().planBody, this.draft().planName),
       plan: this.draft().plan, tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.fullTests() === "every" ? this.checkEvery() : null, merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
     dropDraft(src.tab);
-    const panel = await openRunPanel(run.id, terminal);
-    updateRun(run.id, { panel });
+
+    if (terminal) {
+      const panel = await openRunPanel(run.id, terminal);
+      updateRun(run.id, { panel });
+      return;
+    }
+
+    const opened = await openRunTab(src.space, run.id);
+    updateRun(run.id, { tab: opened.tab, panel: opened.panel });
   }
 
   // --- The view --------------------------------------------------------------------------

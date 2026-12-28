@@ -5,7 +5,7 @@ import { jobs, saveJobs, updateJob, dropJob, currentSource } from "./jobs.js";
 import { phase, migrate, isLive, statusOf, tabOf, turnAfterSend, pending } from "./state.js";
 import { Launch } from "./launch.js";
 import { Result } from "./result.js";
-import { reReview, sendText, openRunPanel } from "./start.js";
+import { reReview, sendText, openRunPanel, openRunTab } from "./start.js";
 import { runs, runById, tickTask, schedule, failTask, openTasks, updateRun, drafts, draftOf, runSplit } from "./run.js";
 import { RunPanel } from "./panel.js";
 import { NewRun } from "./newrun.js";
@@ -223,8 +223,11 @@ class Button {
       run("pane.focus", { pane: panel.pane });
       return;
     }
-    openRunPanel(drove.id, drove.author)
-      .then((pane) => updateRun(drove.id, { panel: pane }))
+    const reopen = drove.author
+      ? openRunPanel(drove.id, drove.author).then((pane) => ({ panel: pane }))
+      : openRunTab(drove.space, drove.id);
+    reopen
+      .then((patch) => updateRun(drove.id, patch))
       .catch((e) => notify({ title: "The Drove panel did not open", body: String(e?.message ?? e), level: "error" }));
   }
 

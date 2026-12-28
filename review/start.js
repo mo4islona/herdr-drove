@@ -138,6 +138,13 @@ export async function reReview(job) {
   }
 }
 
+/** Opens a tab whose only pane is the run panel, for a drove with no agent of the person. */
+export async function openRunTab(space, id) {
+  const props = JSON.stringify({ view: "run", id });
+  const out = await herdrDo(["tab.new", "--space", space, "--name", "Drove", "--mod", "review", "--props", props, "--focus", "false"]);
+  return { tab: out.tab, panel: out.pane };
+}
+
 /** Opens the run panel on the left of the author pane. */
 export async function openRunPanel(id, authorTerminal) {
   const author = panes().find((p) => p.terminal === authorTerminal);

@@ -6,7 +6,7 @@ export const isLive = (address) => Boolean(terminal(address));
 export const statusOf = (address) => agents().find((a) => a.address === address)?.status ?? null;
 
 // A pane can move to another tab, so the saved tab is only a fallback.
-export const tabOf = (address, fallback) => panes().find((p) => p.terminal === address)?.tab ?? fallback;
+export const tabOf = (address, fallback) => (address ? panes().find((p) => p.terminal === address)?.tab : null) ?? fallback;
 
 // `turn` counts finished turns. Text sent while the agent works ends the current turn first.
 export function turnAfterSend(address) {

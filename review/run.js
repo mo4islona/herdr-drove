@@ -401,8 +401,11 @@ const TEST_PLACE = "Run them where the repo notes say tests run (for example a t
 export function coreRule(run, step, slot) {
   const before = step === "verify" || step === "check";
   const parallel = parallelOf(run);
-  const share = before ? run.verifyLimit ?? parallel : Math.ceil(parallel / 2);
-  if (share <= 1 && (before || parallel <= 1)) return "";
+  // Near the end of a drove fewer tasks run, so a run gets the cores that no other task can use.
+  const left = run.tasks.filter((t) => isOpen(t) || t.state === "queued").length;
+  const busy = Math.max(1, Math.min(parallel, left));
+  const share = before ? Math.min(run.verifyLimit ?? parallel, busy) : Math.ceil(busy / 2);
+  if (share <= 1 && (before || busy <= 1)) return "";
 
   const k = slot?.k ?? 1;
   const cpus = `N=$(nproc); W=$((N / ${Math.max(share, 1)})); F=$((${k - 1} * N / ${parallel})); CPUS=$(seq $F $((F + W - 1)) | awk -v n=$N '{printf "%s%d", (NR > 1 ? "," : ""), $1 % n}')`;

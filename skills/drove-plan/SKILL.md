@@ -84,10 +84,10 @@ Rules of the parser (`review/plan.js`):
 
 ## Check the plan
 
-Run the checker. It uses the same parser as the drove:
+Run `check.mjs` from the folder of this skill. It uses the same parser as the drove:
 
 ```sh
-node ~/.claude/skills/drove-plan/check.mjs <plan.md>
+node <folder of this skill>/check.mjs <plan.md>
 ```
 
 It prints the tasks, or the first error. It also fails when an acceptance criterion has no task in `Covers:`. Fix each error and run it again until it passes.

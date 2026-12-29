@@ -174,3 +174,24 @@ describe("the run tab", () => {
     expect(run.authorArgv[0]).toBe("claude");
   });
 });
+
+describe("the folder of the tab", () => {
+  it("stops the split and names the folder when it is gone", async () => {
+    host.programs.test = () => ({ code: 1, stdout: "", stderr: "" });
+    const view = dialog({ tab: "tab1", cwd: "/code/.herdr-worktrees/aurora-s1", family: "anthropic" });
+    view.planBox = { value: () => "# Plan" };
+
+    await view.checkFolder();
+    view.split({ notify: () => {} });
+
+    expect(view.folderError()).toContain("/code/.herdr-worktrees/aurora-s1");
+    expect(host.shared["review.drafts"]?.tab1?.status).toBeUndefined();
+  });
+
+  it("gives no error for a folder that exists", async () => {
+    host.programs.test = () => ({ code: 0, stdout: "", stderr: "" });
+    const view = dialog();
+    await view.checkFolder();
+    expect(view.folderError()).toBeNull();
+  });
+});

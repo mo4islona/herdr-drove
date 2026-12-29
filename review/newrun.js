@@ -120,6 +120,7 @@ export class NewRun {
     });
 
     cx.spawn(async (cx) => {
+      await this.checkFolder();
       this.base = await this.baseBranch().catch(() => null);
       this.repo = await this.repoRoot().catch(() => null);
       this.testRunsField.set_value(String(this.testRuns()));
@@ -286,9 +287,20 @@ export class NewRun {
     return Boolean(this.planBox.value().trim());
   }
 
+  // A tab can stay open in a folder that is gone, for example a slot worktree of a finished drove.
+  async checkFolder() {
+    const src = this.source;
+    const res = await exec("test", ["-d", src.cwd], { on: src.machine }).catch(() => null);
+    this.folderGone = res?.code === 1;
+  }
+
+  folderError() {
+    return this.folderGone ? `The folder of this tab is gone: ${this.source.cwd}. Open New drove in a tab of the repo.` : null;
+  }
+
   // The Button runs the split, so it goes on when this dialog closes.
   split(cx) {
-    if (this.splitting() || !this.planReady()) return;
+    if (this.folderGone || this.splitting() || !this.planReady()) return;
     this.save();
 
     const plan = this.planName ?? "the pasted plan";
@@ -390,7 +402,7 @@ export class NewRun {
   // --- The start -------------------------------------------------------------------------
 
   start(cx) {
-    if (this.starting) return;
+    if (this.starting || this.folderGone) return;
     this.starting = true;
     this.error = null;
     cx.notify();
@@ -602,15 +614,15 @@ export class NewRun {
   render() {
     const t = theme();
     const splitting = this.splitting();
-    const error = this.error ?? this.draft()?.error;
+    const error = this.folderError() ?? this.error ?? this.draft()?.error;
     const hasTasks = Boolean(this.tasks?.length) && !splitting;
     const agentsReady = Boolean(this.author && this.reviewer && this.orchestrator);
     const into = this.base ? ` into ${this.base}` : "";
     const summary = hasTasks ? `${this.tasks.length} PRs${into} · ${this.parallel()} at once` : "";
 
     const primary = hasTasks
-      ? button("nr-start", this.starting ? "Starting…" : "Start the drove", { primary: true, enabled: agentsReady && !this.starting }, (_e, cx) => this.start(cx))
-      : button("nr-split", splitting ? "Splitting…" : "Split the plan", { primary: true, enabled: this.planReady() && !splitting }, (_e, cx) => this.split(cx));
+      ? button("nr-start", this.starting ? "Starting…" : "Start the drove", { primary: true, enabled: agentsReady && !this.starting && !this.folderGone }, (_e, cx) => this.start(cx))
+      : button("nr-split", splitting ? "Splitting…" : "Split the plan", { primary: true, enabled: this.planReady() && !splitting && !this.folderGone }, (_e, cx) => this.split(cx));
 
     return v_flex().id("new-run").size_full().min_h(0).p(20).gap(16).bg(t.popover).text_color(t.foreground).text_size(13.5)
       .child(v_flex().gap(4)

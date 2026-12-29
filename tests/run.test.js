@@ -341,6 +341,24 @@ describe("an agent that does not go on", () => {
     expect(d.task().state).toBe("active");
   });
 
+  it("gets its prompt at an empty prompt while a background shell runs", async () => {
+    const d = waiting({ wait: null, outbox: { terminal: "author", text: "text", file: "/f" } });
+    setAgent("author", { status: "working", turn: 0 });
+    screen("❯\n  ⏵⏵ auto mode on · PR #186 · 1 shell · ↓ to manage");
+    await d.tick();
+    expect(sentTo("author")).not.toEqual([]);
+    expect(d.task().wait).toMatchObject({ file: "/f", turn: 0 });
+  });
+
+  it("does not get its prompt in a turn with a background shell", async () => {
+    const d = waiting({ wait: null, outbox: { terminal: "author", text: "text", file: "/f" } });
+    setAgent("author", { status: "working", turn: 0 });
+    screen("❯\n  ⏵⏵ auto mode on · PR #194 · 1 shell · esc to interrupt · ↓ to manage");
+    await d.tick();
+    expect(sentTo("author")).toEqual([]);
+    expect(d.task().outbox).not.toBeNull();
+  });
+
   it("tells the person once about a trust prompt", async () => {
     const d = waiting({ wait: null, outbox: { terminal: "author", text: "text", file: "/f" } });
     setAgent("author", { status: "blocked" });

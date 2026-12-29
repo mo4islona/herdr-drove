@@ -190,7 +190,8 @@ function queue(run, task, terminal, text, file, patch = {}, extra = {}) {
   updateTask(run.id, task.n, { ...patch, outbox: { terminal, text, file, ...extra }, wait: null });
 }
 
-async function deliver(run, task) {
+/** `shellOnly`: the agent reports "working" only for a background shell, so the text ends no turn. */
+async function deliver(run, task, shellOnly = false) {
   const { terminal, text, file, reset } = task.outbox;
 
   // The reset leaves the outbox first, so a failed prompt send does not clear the session again.
@@ -203,7 +204,7 @@ async function deliver(run, task) {
   const note = runById(run.id)?.note;
   const prompt = note ? `${text}\n\n${note}` : text;
 
-  const turn = turnAfterSend(terminal);
+  const turn = shellOnly ? turnOf(terminal) : turnAfterSend(terminal);
   await sendText(terminal, prompt, file);
   updateTask(run.id, task.n, { outbox: null, wait: { terminal, file, turn, since: Date.now() } });
 }
@@ -865,8 +866,11 @@ export async function tickTask(run, n) {
 
   // "done" is an agent that finished a turn nobody looked at yet: it takes text as well as "idle".
   if (task.outbox) {
-    const status = statusOf(task.outbox.terminal);
-    if (status === "idle" || status === "done") await deliver(run, task);
+    const terminal = task.outbox.terminal;
+    const status = statusOf(terminal);
+    const shellOnly = status === "working" && await waitsOnShell(terminal);
+    const ready = status === "idle" || status === "done" || shellOnly;
+    if (ready) await deliver(run, task, shellOnly);
     else if (status !== "working") await askTrust(run, task);
     return;
   }
@@ -976,10 +980,21 @@ async function refused(terminal) {
 
 // An agent can end its turn while a background shell runs, such as a long test, and go on when it ends.
 // Claude shows "· 1 shell" in its footer then.
+// Only the footer form "· 1 shell": a turn summary such as "ran 5 shell commands" is no running job.
+const SHELL_FOOTER = /·\s*\d+ (shells?|background tasks?)\b(?! command)/;
+
+const footerOf = async (terminal) => (await exec("hc", ["read", terminal, "--lines", "8"]).catch(() => null))?.stdout ?? "";
+
 async function backgroundWork(terminal) {
-  const screen = (await exec("hc", ["read", terminal, "--lines", "8"]).catch(() => null))?.stdout ?? "";
-  // Only the footer form "· 1 shell": a turn summary such as "ran 5 shell commands" is no running job.
-  return /·\s*\d+ (shells?|background tasks?)\b(?! command)/.test(screen);
+  return SHELL_FOOTER.test(await footerOf(terminal));
+}
+
+// Claude reports "working" while a background shell runs, also at an empty prompt after its turn.
+// A turn in progress shows "esc to interrupt" in the footer.
+async function waitsOnShell(terminal) {
+  const screen = await footerOf(terminal);
+  const inTurn = /esc to interrupt/.test(screen);
+  return SHELL_FOOTER.test(screen) && !inTurn;
 }
 
 async function advance(run, task) {

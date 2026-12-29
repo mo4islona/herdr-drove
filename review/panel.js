@@ -396,7 +396,8 @@ export class RunPanel {
 
     const slot = (run.slots ?? []).find((s) => s.tab === tab);
     const author = slot?.author ?? run.author;
-    const authorPane = panes().find((p) => p.tab === tab && p.terminal === author);
+    // A mod pane has no terminal either: with no author, `p.terminal === author` finds the panel itself.
+    const authorPane = author ? panes().find((p) => p.tab === tab && p.terminal === author) : null;
     const rightPane = panes().find((p) => p.tab === tab && p.terminal && p.terminal !== author);
     // The panel alone fills the tab: its width is not a size to give to the other tabs.
     if (!authorPane) return;

@@ -29,7 +29,7 @@ function open() {
 
   const scrolled = [];
   view.scroll = { scroll_to_item: (row) => scrolled.push(row) };
-  return { render: () => view.render(cx), scrolled };
+  return { view, render: () => view.render(cx), scrolled };
 }
 
 it("goes to the task of the slot when the slot tab shows", () => {
@@ -60,4 +60,14 @@ it("stays where it is in a slot tab with no task in work", () => {
 
   panel.render();
   expect(panel.scrolled).toEqual([]);
+});
+
+it("keeps its splits in a run tab that holds only the panel", () => {
+  updateRun(d.now().id, { author: null, tab: "run-tab", panel: "panel-run" });
+  host.panes.push({ pane: "panel-run", tab: "run-tab", terminal: null, mod: "review" });
+  show("run-tab");
+
+  const panel = open();
+  panel.view.width = 900;
+  expect(() => panel.render()).not.toThrow();
 });

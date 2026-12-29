@@ -381,7 +381,8 @@ async function openTaskReviewer(run, task) {
   const oldPane = previous && panes().find((p) => p.terminal === previous.reviewer);
   if (oldPane) herdrRun("pane.close", { pane: oldPane.pane });
 
-  const author = panes().find((p) => p.terminal === authorOf(run, task));
+  const terminal = authorOf(run, task);
+  const author = terminal && panes().find((p) => p.terminal === terminal);
   if (!author) throw new Error("The author pane is gone");
   return splitPane(author, "right", `Review · task ${task.n}`, reviewerArgvFor(run, task));
 }

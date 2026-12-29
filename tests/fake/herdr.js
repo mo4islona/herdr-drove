@@ -106,6 +106,11 @@ export const setShared = (key, value) => { host.shared[key] = value; };
 export const terminals = () => host.terminals;
 export const agents = () => host.agents;
 export const panes = () => host.panes;
+// Herdr refuses an address that is not a string.
+export function terminalRows(address) {
+  if (typeof address !== "string") throw new Error(`\`herdr.terminalRows\`: argument 1 must be a string, got ${address}`);
+  return null;
+}
 export const spaces = () => host.spaces;
 export const props = () => host.props;
 export const home = () => "/fake-home";

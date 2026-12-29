@@ -1,11 +1,14 @@
 Review pull request #{{pr}} “{{title}}” (branch `{{branch}}`). Its branch is checked out here, so the working tree has its code. Read the PR description first.
 
+{{task}}
+
 Do not run `git worktree add`: to read another branch, use `git show <branch>:<path>` or `git diff`.
 
 This is a read-only review: do not edit, commit or push anything. Do not run the full test set. To check a finding, you can run single tests where the repo notes say tests run, in a folder of your own (`review-{{pr}}`) on a shared test machine.
 
-Check four things, in this order:
+Check five things, in this order:
 
+0. **Done.** {{done}}
 1. **Bugs.** Logic errors, unhandled edge cases, wrong error handling, races, resource leaks, security holes, broken contracts with callers.
 2. **Complexity.** Judge the whole change against its base branch. Say what it adds in total, and whether a much simpler design gives the same guarantees. Flag abstractions, layers or options that the change does not need today.
 3. **Reuse.** Flag new code that duplicates a helper, type or pattern that already exists in the repo.

@@ -216,7 +216,7 @@ describe("the write step", () => {
     await resolve(d.now(), d.task(), "retry");
     expect(d.task()).toMatchObject({ state: "active", step: "review", pr: 7 });
     expect(d.task().outbox.terminal).toBe(d.task().reviewer);
-    expect(d.task().outbox.text).not.toContain("**Task 1**");
+    expect(d.task().outbox.text).not.toContain("of a review run: **Task 1**");
   });
 
   it("starts the task again on Send again when there is no PR", async () => {
@@ -692,7 +692,7 @@ describe("a task that needs several earlier tasks", () => {
 
   it("keeps only earlier task numbers from the split", async () => {
     host.answers.push({ tasks: [{ title: "A" }, { title: "B" }, { title: "C", after: 1, waitsFor: [2, 1, 3, 9, "x"] }] });
-    const tasks = await splitPlan("plan.md", "/code/aurora", undefined, undefined, "The plan.");
+    const { tasks } = await splitPlan("plan.md", "/code/aurora", undefined, undefined, "The plan.");
     expect(tasks[2]).toMatchObject({ after: 1, waitsFor: [2] });
   });
 });

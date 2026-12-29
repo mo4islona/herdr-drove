@@ -10,11 +10,14 @@ Rules:
   - `quick`: a small, low-risk change (config, docs, a rename).
   - `standard`: normal feature or fix work.
   - `deep`: concurrency, storage, money, security, data loss, or a change that many callers use.
-- `body`: what the agent must do and how it knows it is done. Use only facts from the plan.
+- `body`: what the agent must do. Use only facts from the plan. Keep each requirement of the plan for this task, and do not make it weaker.
+- `criteria`: the checks that show the task is done. Each check is one fact that a reviewer can see in the code, a test or a command result, for example "`cargo test -p store` passes and includes a test for a full disk". A check that a stub, a TODO or a skipped test can meet is not a check.
+- `goal`: what the whole plan gives, in one or two sentences.
+- `acceptance`: the checks that show the whole plan is done, from its goals and its "done" statements. The drove checks them on the base branch after the last task. Each part of the plan that has a result must have one.
 
 Reply with JSON only, in this shape:
 
-{"tasks": [{"title": "...", "body": "...", "effort": "quick" | "standard" | "deep", "after": null | <task number>, "waitsFor": [<task number>, ...]}]}
+{"goal": "...", "acceptance": ["..."], "tasks": [{"title": "...", "body": "...", "criteria": ["..."], "effort": "quick" | "standard" | "deep", "after": null | <task number>, "waitsFor": [<task number>, ...]}]}
 
 The plan:
 

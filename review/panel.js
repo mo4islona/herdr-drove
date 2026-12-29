@@ -38,6 +38,7 @@ const NEEDS_ACTIONS = {
   closed: [["retry", "Send again", true], ["skip", "Skip"]],
   tests: [["fix", "Fix the failures", true], ["retry", "Run the tests again"], ["force", "Merge anyway"], ["skip", "Skip"]],
   merge: [["merge", "Merge again", true], ["merged", "I merged it"], ["leave", "Leave it open"]],
+  accept: [["gaps", "Add a task for the gaps", true], ["retry", "Check again"], ["skip", "Accept as is"]],
 };
 
 // The orchestrator's note becomes the main choice: it changes the method, where one more round repeats it.
@@ -59,7 +60,7 @@ export function choicesOf(run, task) {
 // The report's first line, "**Status:** ...", without the label.
 const statusOf = (report) => report.match(/\*\*Status:\*\*\s*(.+)/)?.[1]?.trim() ?? "";
 
-const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict", clean: "Clean-up" };
+const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict", clean: "Clean-up", accept: "Acceptance" };
 
 // The state colors of the design: green approved, amber in work.
 const APPROVED = "#6cc08b";

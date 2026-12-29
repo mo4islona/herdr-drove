@@ -1,6 +1,7 @@
 import { shared, setShared, exec, readTextFile, notify, run as herdrRun, panes } from "herdr";
 import { DIR, template, reviewerArgv, reviewers, supportedEffort } from "./jobs.js";
 import { isLive, statusOf, turnAfterSend, turnOf } from "./state.js";
+import { parsePlan } from "./plan.js";
 import { sendText, splitPane, openTab, openRunPanel } from "./start.js";
 
 /** The orchestrator's review depth of a task. `block`: the finding severities that keep a task from approval. */
@@ -144,13 +145,14 @@ export async function runSplit(tab) {
 
   try {
     await exec("mkdir", ["-p", DIR]);
-    const tasks = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine, draft.orchestrator ?? ORCHESTRATOR, draft.planBody, log);
+    const { tasks, acceptance, goal, exact } = await splitPlan(draft.plan, draft.source.cwd, draft.source.machine, draft.orchestrator ?? ORCHESTRATOR, draft.planBody, log);
     if (!draftOf(tab)) return;
     if (tasks.length === 0) throw new Error("The orchestrator found no tasks in the plan.");
-    saveDraft(tab, { status: "ready", tasks, finished: Date.now() });
+    saveDraft(tab, { status: "ready", tasks, acceptance, goal, exact, finished: Date.now() });
+    const how = exact ? "as written in" : "from";
     notify({
-      title: "The plan is split",
-      body: `${tasks.length} tasks from ${draft.plan}. Click to check the efforts and start the drove.`,
+      title: exact ? "The plan is read" : "The plan is split",
+      body: `${tasks.length} tasks ${how} ${draft.plan}. Click to check the efforts and start the drove.`,
       level: "success",
       action: { name: "review.run" },
     });
@@ -166,21 +168,32 @@ export function planTitle(text, name) {
   return name ? name.split("/").pop().replace(/\.\w+$/, "").replace(/[-_]+/g, " ") : null;
 }
 
-/** Splits a plan into tasks with a suggested effort each. */
+const texts = (list) => (Array.isArray(list) ? list : []).map((x) => String(x ?? "").trim()).filter(Boolean);
+
+/**
+ * The tasks of a plan, and the acceptance criteria of the whole plan.
+ * A plan in the exact format keeps its tasks as written; the orchestrator splits a plan in free text.
+ */
 // `body`: a pasted plan, in place of the file at `planPath`.
 export async function splitPlan(planPath, cwd, machine, who = ORCHESTRATOR, body = null, log = null) {
   const plan = body ?? await readTextFile(planPath.startsWith("/") ? planPath : `${cwd}/${planPath}`, { on: machine });
   if (!plan) throw new Error(`No plan at ${planPath}`);
 
+  const exact = parsePlan(plan);
+  if (exact) return { ...exact, exact: true };
+
   const out = await orchestrate("run-plan", { plan }, cwd, [], who, log);
-  return (out.tasks ?? []).map((t, i) => ({
+  const tasks = (out.tasks ?? []).map((t, i) => ({
     n: i + 1,
     title: String(t.title),
     body: String(t.body ?? ""),
     effort: PRESETS[t.effort] ? t.effort : "standard",
     after: Number.isInteger(t.after) && t.after >= 1 && t.after <= i ? t.after : null,
     waitsFor: (Array.isArray(t.waitsFor) ? t.waitsFor : []).filter((n) => Number.isInteger(n) && n >= 1 && n <= i && n !== t.after),
+    criteria: texts(t.criteria),
   }));
+  const acceptance = texts(out.acceptance).map((text, i) => ({ id: `A${i + 1}`, text }));
+  return { goal: String(out.goal ?? ""), acceptance, tasks, exact: false };
 }
 
 // --- Messages to the agents ---------------------------------------------------------------
@@ -241,6 +254,23 @@ function reviewerArgvFor(run, task) {
 }
 
 const prVars = (task) => ({ pr: String(task.pr), branch: task.branch });
+
+const listOf = (items) => items.map((c) => `- ${c}`).join("\n");
+
+// The task's checks: the author must meet each one, and the reviewer checks each one.
+function criteriaRule(task) {
+  if (!task.criteria?.length) return "";
+  return `\nThe task is done only when each of these checks holds:\n\n${listOf(task.criteria)}\n\nIn the PR description, show for each check how it holds: a test name, a command and its result, or a file and line.\n`;
+}
+
+// The reviewer gets the task itself, so a PR that does only a part of it does not pass as correct code.
+function taskText(task) {
+  const body = task.body?.trim() ? `\n\n${task.body.trim()}` : "";
+  const checks = task.criteria?.length ? `\n\nThe task is done when:\n\n${listOf(task.criteria)}` : "";
+  return `The task of this PR: **${task.title}**${body}${checks}`;
+}
+
+const DONE_RULE = "Check that the change does the whole task. A part of the task that the change does not do, or that only a stub, a TODO, a skipped test or a placeholder does, is a `bug` with impact `high`. Title it `Not done: <what is missing>`.";
 
 // The drove id keeps the test folders of two droves on one test machine apart, so a clean-up knows whose they are.
 // One folder for each slot: a slot runs one task at a time, and its next task reuses the build.
@@ -316,13 +346,21 @@ async function startTask(run, task, slot = slotOf(run, task)) {
     updateTask(run.id, task.n, { body });
   }
 
-  const text = task.clean
+  // A check that runs again must not read the answer of its last run.
+  if (task.accept) await exec("rm", ["-f", fileOf(run, task, "write.json")], { on: run.machine });
+
+  const text = task.accept
+    ? await template("run-accept", {
+      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), cores: coreRule(run, "check", slot), base, from,
+      goal: run.goal?.trim() || "(The plan states no goal.)", criteria: listOf((run.acceptance ?? []).map((a) => `${a.id}: ${a.text}`)), file: fileOf(run, task, "write.json"),
+    })
+    : task.clean
     ? await template("run-clean", { n: String(task.n), place: placeRule(slot), id: run.id, file: fileOf(run, task, "write.json") })
     : task.checkpoint
     ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), cores: coreRule(run, "check", slot), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
     : await template("run-write", {
       n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), cores: coreRule(run, "write", slot), total: String(run.tasks.length), title: task.title, body,
-      base, from, file: fileOf(run, task, "write.json"), tests: testRule(run),
+      base, from, file: fileOf(run, task, "write.json"), tests: testRule(run), criteria: criteriaRule(task),
     });
 
   // An author that did a task before gets a new session. Slot 1's first task keeps the session, which can hold the plan.
@@ -339,9 +377,9 @@ async function startReview(run, task, round, renew = false) {
   const json = fileOf(run, task, `r${round}.json`);
 
   const text = round === 1
-    ? await template("run-review", { ...prVars(task), title: task.title, file, json })
+    ? await template("run-review", { ...prVars(task), title: task.title, task: taskText(task), done: DONE_RULE, file, json })
     : await template("run-rereview", {
-      ...prVars(task), file, json,
+      ...prVars(task), task: taskText(task), done: DONE_RULE, file, json,
       previous: fileOf(run, task, `r${round - 1}.json`),
       reply: fileOf(run, task, `r${round - 1}-reply.json`),
     });
@@ -727,8 +765,8 @@ function addCheckpoint(run) {
   if (checkpoints.some((t) => !["approved", "skipped"].includes(t.state))) return;
 
   const covered = new Set(checkpoints.flatMap((t) => t.covers));
-  const uncovered = run.tasks.filter((t) => !t.checkpoint && !t.clean && t.merged && !covered.has(t.n)).map((t) => t.n);
-  const othersLeft = run.tasks.some((t) => !t.checkpoint && !["approved", "skipped"].includes(t.state));
+  const uncovered = run.tasks.filter((t) => !t.checkpoint && !t.clean && !t.accept && t.merged && !covered.has(t.n)).map((t) => t.n);
+  const othersLeft = run.tasks.some((t) => !t.checkpoint && !t.accept && !["approved", "skipped"].includes(t.state));
   const due = uncovered.length >= run.checkEvery || (uncovered.length > 0 && !othersLeft);
   if (!due) return;
 
@@ -738,6 +776,51 @@ function addCheckpoint(run) {
     checkpoint: true, covers: uncovered, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
   };
   updateRun(run.id, (r) => ({ tasks: [...r.tasks, task] }));
+}
+
+// After the last merge, one task checks the plan's acceptance criteria on the base branch.
+// A check that found gaps runs again after the task for its gaps ends.
+function addAcceptance(run) {
+  if (!run.acceptance?.length) return false;
+
+  const last = run.tasks.filter((t) => t.accept).at(-1);
+  if (last && !last.gapsTask) return false;
+
+  const n = Math.max(...run.tasks.map((t) => t.n)) + 1;
+  const task = {
+    n, title: "Check that the plan is done", body: "", effort: "quick", after: null,
+    accept: true, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
+  };
+  updateRun(run.id, (r) => ({ tasks: [...r.tasks, task] }));
+  return true;
+}
+
+/** Ends the acceptance check: it passes, or the person sees each criterion that does not hold. */
+function endAcceptance(run, task, out) {
+  const answers = new Map((Array.isArray(out?.criteria) ? out.criteria : []).map((c) => [String(c.id), c]));
+  const results = run.acceptance.map((a) => ({ ...a, met: answers.get(a.id)?.met === true, evidence: String(answers.get(a.id)?.evidence ?? "No answer for this criterion.") }));
+  const gaps = results.filter((r) => !r.met);
+
+  if (gaps.length === 0) {
+    const now = Date.now();
+    updateTask(run.id, task.n, { state: "approved", step: null, wait: null, merged: now, finished: now });
+    log(run, task, "accept", `All ${results.length} acceptance criteria hold.`);
+    return;
+  }
+
+  const ids = gaps.map((g) => g.id).join(", ");
+  const report = [
+    `**Status:** The plan is not done: ${gaps.length} of ${results.length} acceptance criteria do not hold. Add a task for the gaps.`,
+    "",
+    ...gaps.map((g) => `- **${g.id}** ${g.text}\n  ${g.evidence}`),
+    "",
+    "### Your choices",
+    "- **Add a task for the gaps**: a new task makes each criterion hold, then the check runs again.",
+    "- **Check again**: the check runs again on the current base branch.",
+    "- **Accept as is**: the drove ends with these gaps.",
+  ].join("\n");
+  log(run, task, "accept", `Not done: ${ids}.`);
+  needYou(run, task, "accept", `The plan is not done: ${ids} do not hold.`, { report, gaps });
 }
 
 // The tasks keep their test folders, so the next task of a slot reuses its build. One last task removes them.
@@ -857,7 +940,7 @@ export async function schedule(run) {
   run = runById(run.id);
 
   const queued = run.tasks.some((t) => t.state === "queued");
-  if (!queued && openTasks(run).length === 0 && addCleanUp(run)) run = runById(run.id);
+  if (!queued && openTasks(run).length === 0 && (addAcceptance(run) || addCleanUp(run))) run = runById(run.id);
 
   const left = run.tasks.some((t) => t.state === "queued");
   if (!left && openTasks(run).length === 0) {
@@ -1041,6 +1124,10 @@ async function waitsOnShell(terminal) {
 async function advance(run, task) {
   if (task.step === "write") {
     let out = await readJson(fileOf(run, task, "write.json"), run.machine);
+    if (task.accept) {
+      endAcceptance(run, task, out);
+      return;
+    }
     // A clean-up that removed less still ends: the files only use disk space.
     if (task.clean) {
       const now = Date.now();
@@ -1135,6 +1222,21 @@ export async function resolve(run, task, action, note = "") {
     return;
   }
 
+  // A new task closes the gaps of the plan, and the acceptance check waits for it.
+  if (action === "gaps") {
+    const gaps = task.needs?.gaps ?? [];
+    const n = Math.max(...run.tasks.map((t) => t.n)) + 1;
+    const body = ["The acceptance check of the plan found these criteria do not hold on the base branch:", "", ...gaps.map((g) => `- ${g.id}: ${g.text}\n  The check saw: ${g.evidence}`)].join("\n");
+    const fixTask = {
+      n, title: "Close the gaps of the plan", body, criteria: gaps.map((g) => g.text), effort: "standard", after: null, waitsFor: [],
+      state: "queued", step: null, round: 0, maxRounds: PRESETS.standard.rounds, history: [],
+    };
+    updateRun(run.id, (r) => ({ tasks: [...r.tasks, fixTask] }));
+    updateTask(run.id, task.n, { state: "skipped", step: null, needs: null, wait: null, outbox: null, gapsTask: n });
+    log(run, task, "you", `Task ${n} closes the gaps: ${gaps.map((g) => g.id).join(", ")}`);
+    return;
+  }
+
   if (action === "fix") {
     updateTask(run.id, task.n, { ...resume, step: "verify-wait", fixAll: task.needs?.summary ?? "it failed." });
     log(run, task, "you", "Fix the failures");
@@ -1207,7 +1309,7 @@ export async function resolve(run, task, action, note = "") {
 }
 
 /** A new run in the author's tab. */
-export function makeRun({ source, author, authorArgv = null, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, checkEvery = null, merge = "squash" }) {
+export function makeRun({ source, author, authorArgv = null, authorAgent, reviewer, orchestrator = ORCHESTRATOR, title = null, plan, goal = "", acceptance = [], tasks, base, parallel = DEFAULT_PARALLEL, verifyLimit = null, checkEvery = null, merge = "squash" }) {
   const id = Date.now().toString(36);
   return {
     id,
@@ -1225,6 +1327,8 @@ export function makeRun({ source, author, authorArgv = null, authorAgent, review
     orchestrator,
     title,
     plan,
+    goal,
+    acceptance,
     base,
     stack: true,
     parallel,

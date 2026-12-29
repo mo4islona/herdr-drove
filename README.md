@@ -36,8 +36,8 @@ it, and you step in only for the decisions that need you. Drove is a mod for [He
 
 ## How a drove works
 
-1. The orchestrator splits the plan into tasks, each with an effort and an optional dependency on an
-   earlier task.
+1. A plan in the exact format (see [Write a plan](#write-a-plan)) keeps its tasks as written. The orchestrator
+   splits a plan in free text into tasks, each with an effort, checks and an optional dependency on an earlier task.
 2. The author writes the task and opens a draft PR. A fresh reviewer reviews it. The orchestrator reads the
    review and decides: approve, fix, or arbitrate.
 3. Disputes and the round limit go to the orchestrator as an arbiter first. Only findings that the
@@ -46,6 +46,8 @@ it, and you step in only for the decisions that need you. Drove is a mod for [He
 5. Before the merge, the author merges the base into the branch and runs the full test set once.
    A merge conflict sends the task back to that step.
 6. Approved PRs are squash-merged, and tasks that depend on them start.
+7. After the last merge, one task checks each acceptance criterion of the plan on the base branch. A criterion
+   that does not hold goes to you: add a task for the gaps, check again, or accept as is.
 
 ## Requirements
 
@@ -79,6 +81,17 @@ To work on the mod, clone the repo and link it:
 
 The mod name stays `review`, so its commands are `review.start`, `review.run`, `review.showrun`
 and the rest.
+
+### Write a plan
+
+`skills/drove-plan` is a Claude Code skill that writes a plan in the exact format: a goal, acceptance criteria,
+and numbered tasks, each with an effort, its dependencies and a `Done when:` list. Link it into your skills:
+
+```sh
+ln -s "$PWD/skills/drove-plan" ~/.claude/skills/drove-plan
+```
+
+`node skills/drove-plan/check.mjs <plan.md>` reads a plan with the parser of the drove.
 
 ### Sidebar group (optional)
 

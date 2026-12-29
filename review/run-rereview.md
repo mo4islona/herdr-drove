@@ -1,5 +1,7 @@
 The author answered your review of pull request #{{pr}} (branch `{{branch}}`). The findings are in `{{previous}}`, and the author's answer is in `{{reply}}`: each finding is "fixed" or "rejected" with a reason. The branch is checked out here.
 
+{{task}}
+
 Do not run `git worktree add`: to read another branch, use `git show <branch>:<path>` or `git diff`.
 
 This is still a read-only review: do not edit, commit or push anything. Do not run the full test set. To check a finding, you can run single tests where the repo notes say tests run, in a folder of your own (`review-{{pr}}`) on a shared test machine.
@@ -10,6 +12,7 @@ This is still a read-only review: do not edit, commit or push anything. Do not r
    - `kept`: it is not fixed, or the author rejected it and the reason does not hold. Say why in one line.
 2. Review the code that changed since your last review with the same rules. Give new findings the next free IDs.
 3. Check the total complexity of the PR against its base branch again.
+4. {{done}}
 
 Write two files, in this order:
 

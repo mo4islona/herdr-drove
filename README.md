@@ -84,9 +84,10 @@ and the rest.
 
 ### Write a plan
 
-`skills/drove-plan` is a Claude Code skill that writes a plan in the exact format: a goal, acceptance criteria,
-and numbered tasks, each with an effort, its dependencies and a `Done when:` list. Link it into the skills
-of Claude Code and Codex:
+`skills/drove-plan` is a skill for Claude Code and Codex. It writes a plan in the exact format: a goal, acceptance
+criteria, and numbered tasks, each with an effort, its dependencies and a `Done when:` list. The skill needs a
+checkout, because its checker reads the plan with `review/plan.js`. In the root of the checkout, link it into the
+skills of the two tools:
 
 ```sh
 ln -s "$PWD/skills/drove-plan" ~/.claude/skills/drove-plan

@@ -188,8 +188,17 @@ describe("the folder of the tab", () => {
     expect(host.shared["review.drafts"]?.tab1?.status).toBeUndefined();
   });
 
-  it("gives no error for a folder that exists", async () => {
+  it("names a folder that is not in a git repo", async () => {
     host.programs.test = () => ({ code: 0, stdout: "", stderr: "" });
+    host.programs.git = () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" });
+    const view = dialog({ tab: "tab1", cwd: "/home/me", family: "anthropic" });
+    await view.checkFolder();
+    expect(view.folderError()).toContain("not in a git repo: /home/me");
+  });
+
+  it("gives no error for a folder in a repo", async () => {
+    host.programs.test = () => ({ code: 0, stdout: "", stderr: "" });
+    host.programs.git = () => ({ code: 0, stdout: "/code\n", stderr: "" });
     const view = dialog();
     await view.checkFolder();
     expect(view.folderError()).toBeNull();

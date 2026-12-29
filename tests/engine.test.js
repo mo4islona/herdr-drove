@@ -474,15 +474,19 @@ describe("the clean-up after a task", () => {
 });
 
 describe("the core limit on the test machine", () => {
-  it("gives each test run before a merge its part of the cores", () => {
-    expect(coreRule({ parallel: 8, verifyLimit: 3 }, "verify")).toContain("`$(( $(nproc) / 3 ))` cores");
-    expect(coreRule({ parallel: 8, verifyLimit: 3 }, "verify")).not.toContain("nice");
+  const run = { parallel: 8, verifyLimit: 3 };
+
+  it("gives each test run before a merge its part of the cores in a CPU set", () => {
+    const rule = coreRule(run, "verify", { k: 8 });
+    expect(rule).toContain("W=$((N / 3)); F=$((7 * N / 8))");
+    expect(rule).toContain('`taskset -c "$CPUS"`');
+    expect(rule).not.toContain("nice");
   });
 
   it("gives the authors half of the machine at a lower priority", () => {
-    const rule = coreRule({ parallel: 8, verifyLimit: 3 }, "write");
-    expect(rule).toContain("`$(( $(nproc) / 4 ))` cores");
-    expect(rule).toContain("`nice -n 10`");
+    const rule = coreRule(run, "write", { k: 2 });
+    expect(rule).toContain("W=$((N / 4)); F=$((1 * N / 8))");
+    expect(rule).toContain('`taskset -c "$CPUS" nice -n 10`');
   });
 
   it("sets no limit for a drove with one slot", () => {
@@ -491,10 +495,10 @@ describe("the core limit on the test machine", () => {
   });
 
   it("puts the limit in the prompts", async () => {
-    const d = drove([{}], { parallel: 8, verifyLimit: 3 });
+    const d = drove([{}], run);
     d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
     await d.tick();
-    expect(d.task().outbox.text).toContain("`$(( $(nproc) / 3 ))` cores");
+    expect(d.task().outbox.text).toContain("W=$((N / 3)); F=$((0 * N / 8))");
     expect(d.task().outbox.text).not.toContain("{{");
   });
 });

@@ -376,6 +376,22 @@ describe("the full test set every N merged tasks", () => {
     expect(d.task(3)).toMatchObject({ state: "active", step: "review", pr: 50 });
   });
 
+  it("removes the slot folders only in the last check task", async () => {
+    const d = drove([{}, {}, {}], { checkEvery: 2 });
+    merged(d, 1, 2);
+    await d.schedule();
+    await d.tick(4);
+    expect(sentTo("author")[0]).toContain(`use the folder of this slot, \`${d.now().id}-s1\``);
+    expect(sentTo("author")[0]).not.toContain("This is the last task of the drove");
+
+    d.set({ state: "approved", step: null, merged: Date.now(), outbox: null }, 4);
+    merged(d, 3);
+    await d.schedule();
+    await d.tick(5);
+    expect(d.task(5)).toMatchObject({ checkpoint: true, covers: [3] });
+    expect(sentTo("author").at(-1)).toContain(`also remove each \`${d.now().id}-s*\` folder`);
+  });
+
   it("runs once more after the last merge, then the drove ends", async () => {
     const d = drove([{}], { checkEvery: 10 });
     merged(d, 1);
@@ -434,11 +450,15 @@ describe("the clean-up after a task", () => {
     expect(d.now().status).toBe("done");
   });
 
-  it("tells the agents to remove their folders on the test machine", async () => {
+  it("keeps the slot's test folder and its build for the next task", async () => {
     const d = drove([{}]);
     d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
     await d.tick();
-    expect(d.task().outbox.text).toContain(`Remove what you made for this task on the test machine: the \`${d.now().id}-task-1\` folder`);
+
+    const text = d.task().outbox.text;
+    expect(text).toContain(`Remove the logs and the databases of this task from the \`${d.now().id}-s1\` folder`);
+    expect(text).toContain("Keep the repo copy and its build folders");
+    expect(text).toContain(`Also remove the \`${d.now().id}-task-1\` folder, if this task made one.`);
   });
 });
 

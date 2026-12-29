@@ -243,7 +243,12 @@ function reviewerArgvFor(run, task) {
 const prVars = (task) => ({ pr: String(task.pr), branch: task.branch });
 
 // The drove id keeps the test folders of two droves on one test machine apart, so a clean-up knows whose they are.
-export const testFolder = (run, task) => `${run.id}-task-${task.n}`;
+// One folder for each slot: a slot runs one task at a time, and its next task reuses the build.
+export const testFolder = (run, task, slot = slotOf(run, task)) => `${run.id}-s${slot.k}`;
+const oldTestFolder = (run, task) => `${run.id}-task-${task.n}`;
+
+// Build folders stay until they pass this size; then the next task of the slot builds from zero.
+const BUILD_LIMIT = "40 GB";
 
 // Slot 1 works in the person's own checkout, which can hold their uncommitted work.
 export const placeRule = (slot) => (slot?.worktree
@@ -315,9 +320,9 @@ async function startTask(run, task, slot = slotOf(run, task)) {
   }
 
   const text = task.checkpoint
-    ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
+    ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), limit: BUILD_LIMIT, last: lastRule(run, task), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
     : await template("run-write", {
-      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task), total: String(run.tasks.length), title: task.title, body,
+      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), limit: BUILD_LIMIT, total: String(run.tasks.length), title: task.title, body,
       base, from, file: fileOf(run, task, "write.json"), tests: testRule(run),
     });
 
@@ -425,7 +430,7 @@ async function startFix(run, task, ids, note = "", who = "The person") {
     : "";
 
   const text = await template("run-fix", {
-    ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), review: fileOf(run, task, `r${task.round}.md`),
+    ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), limit: BUILD_LIMIT, review: fileOf(run, task, `r${task.round}.md`),
     ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
     tests: testRule(run),
   });
@@ -467,7 +472,7 @@ async function startVerify(run, task) {
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
   await freeBranch(run, task);
   const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;
-  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope, fixRule });
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), old: oldTestFolder(run, task), base: run.base, conflict, file, scope, fixRule });
 
   // The write and fix history is large, and a test run does not need it. A fix of the last failures does.
   const reset = task.fixAll ? null : NEW_SESSION[authorKind(run)] ?? null;
@@ -714,6 +719,13 @@ function addCheckpoint(run) {
     checkpoint: true, covers: uncovered, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
   };
   updateRun(run.id, (r) => ({ tasks: [...r.tasks, task] }));
+}
+
+// The last full test set runs after every other task ended, so no slot uses its test folder then.
+function lastRule(run, task) {
+  const othersLeft = run.tasks.some((t) => t.n !== task.n && !["approved", "skipped"].includes(t.state));
+  if (othersLeft) return "";
+  return `This is the last task of the drove. Before you reply, also remove each \`${run.id}-s*\` folder on the test machine, also when a test fails.`;
 }
 
 /** Squash-merges an approved PR. A PR from before merge mode can target the previous task's branch, so it moves to the base first. */

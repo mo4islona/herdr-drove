@@ -319,9 +319,9 @@ async function startTask(run, task, slot = slotOf(run, task)) {
   const text = task.clean
     ? await template("run-clean", { n: String(task.n), place: placeRule(slot), id: run.id, file: fileOf(run, task, "write.json") })
     : task.checkpoint
-    ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
+    ? await template("run-check", { n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), cores: coreRule(run, "check"), base, from, covers: task.covers.join(", "), file: fileOf(run, task, "write.json") })
     : await template("run-write", {
-      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), total: String(run.tasks.length), title: task.title, body,
+      n: String(task.n), place: placeRule(slot), folder: testFolder(run, task, slot), cores: coreRule(run, "write"), total: String(run.tasks.length), title: task.title, body,
       base, from, file: fileOf(run, task, "write.json"), tests: testRule(run),
     });
 
@@ -395,6 +395,20 @@ async function openTaskReviewer(run, task) {
 const TEST_PLACE = "Run them where the repo notes say tests run (for example a test server in `CLAUDE.local.md`).";
 
 // The tests of the write and fix steps. Only a drove that merges has a verify step, which runs the wider set.
+// Each test run takes all cores by default, and the runs of all slots share one test machine.
+// The authors' short runs share half of it, at a lower priority than the runs before a merge.
+export function coreRule(run, step) {
+  const before = step === "verify" || step === "check";
+  const share = before ? run.verifyLimit ?? parallelOf(run) : Math.ceil(parallelOf(run) / 2);
+  const limit = share > 1
+    ? `Use at most \`$(( $(nproc) / ${share} ))\` cores of a shared test machine: set the build jobs (for example \`CARGO_BUILD_JOBS\`) and the test threads (for example \`--test-threads\` or \`--test-concurrency\`) to this number.`
+    : "";
+  if (before || parallelOf(run) <= 1) return limit;
+
+  const nice = "Start the builds and tests with `nice -n 10`, so that the tests before a merge go first.";
+  return [limit, nice].filter(Boolean).join(" ");
+}
+
 function testRule(run) {
   if (!run.merge) {
     return `Run only the tests that cover your change. ${TEST_PLACE} Do not run the full test set, also when the repo notes ask for it after each change: the drove runs it.`;
@@ -429,7 +443,7 @@ async function startFix(run, task, ids, note = "", who = "The person") {
     : "";
 
   const text = await template("run-fix", {
-    ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), review: fileOf(run, task, `r${task.round}.md`),
+    ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), cores: coreRule(run, "fix"), review: fileOf(run, task, `r${task.round}.md`),
     ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
     tests: testRule(run),
   });
@@ -471,7 +485,7 @@ async function startVerify(run, task) {
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
   await freeBranch(run, task);
   const fixRule = task.fixAll ? fixAllRule(task.fixAll) : FIX_OWN;
-  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), base: run.base, conflict, file, scope, fixRule });
+  const text = await template("run-verify", { ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), cores: coreRule(run, "verify"), base: run.base, conflict, file, scope, fixRule });
 
   // The write and fix history is large, and a test run does not need it. A fix of the last failures does.
   const reset = task.fixAll ? null : NEW_SESSION[authorKind(run)] ?? null;

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { addAgent, execsOf, host, resetHost, sentTo, setAgent } from "herdr";
-import { PRESETS, authorKind, draftOf, placeRule, resolve, runSplit, saveDraft, splitPlan } from "../review/run.js";
+import { PRESETS, authorKind, coreRule, draftOf, placeRule, resolve, runSplit, saveDraft, splitPlan } from "../review/run.js";
 import { drove, finding } from "./fake/drove.js";
 
 beforeEach(resetHost);
@@ -470,6 +470,32 @@ describe("the clean-up after a task", () => {
     const text = d.task().outbox.text;
     expect(text).toContain(`use the folder of this slot, \`${d.now().id}-s1\``);
     expect(text).toContain("Do not remove the folder: the drove removes it after its last task.");
+  });
+});
+
+describe("the core limit on the test machine", () => {
+  it("gives each test run before a merge its part of the cores", () => {
+    expect(coreRule({ parallel: 8, verifyLimit: 3 }, "verify")).toContain("`$(( $(nproc) / 3 ))` cores");
+    expect(coreRule({ parallel: 8, verifyLimit: 3 }, "verify")).not.toContain("nice");
+  });
+
+  it("gives the authors half of the machine at a lower priority", () => {
+    const rule = coreRule({ parallel: 8, verifyLimit: 3 }, "write");
+    expect(rule).toContain("`$(( $(nproc) / 4 ))` cores");
+    expect(rule).toContain("`nice -n 10`");
+  });
+
+  it("sets no limit for a drove with one slot", () => {
+    expect(coreRule({ parallel: 1 }, "write")).toBe("");
+    expect(coreRule({ parallel: 1 }, "verify")).toBe("");
+  });
+
+  it("puts the limit in the prompts", async () => {
+    const d = drove([{}], { parallel: 8, verifyLimit: 3 });
+    d.set({ state: "active", step: "verify-wait", pr: 7, branch: "b" });
+    await d.tick();
+    expect(d.task().outbox.text).toContain("`$(( $(nproc) / 3 ))` cores");
+    expect(d.task().outbox.text).not.toContain("{{");
   });
 });
 

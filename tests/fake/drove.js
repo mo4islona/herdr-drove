@@ -30,6 +30,12 @@ export function drove(tasks, options = {}) {
     tick: (n = 1) => tickTask(now(), n),
     file: (name, n = 1) => fileOf(now(), task(n), name),
     write: (name, content, n = 1) => host.files.set(fileOf(now(), task(n), name), JSON.stringify(content)),
+    /** Ends the clean-up task that the drove adds after its last task. */
+    cleanUp: async () => {
+      const clean = now().tasks.find((t) => t.clean);
+      Object.assign(clean, { state: "approved", step: null, merged: Date.now() });
+      await schedule(now());
+    },
     /** Changes a task without the engine, to start a test in the middle of a drove. */
     set: (patch, n = 1) => Object.assign(task(n), patch),
   };

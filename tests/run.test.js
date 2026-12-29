@@ -105,6 +105,7 @@ it("takes one task from the plan to a merged pull request", async () => {
 
   await d.schedule();
   expect(d.task().merged).toEqual(expect.any(Number));
+  await d.cleanUp();
   expect(d.now().status).toBe("done");
   expect(ghCalls()).toEqual(["pr ready", "pr view", "pr merge"]);
   expect(d.task().history.map((h) => h.kind))
@@ -463,6 +464,7 @@ describe("the merge", () => {
     const d = approved({ view: view({ state: "MERGED" }) });
     await d.schedule();
     expect(ghCalls()).toEqual(["pr view"]);
+    await d.cleanUp();
     expect(d.now().status).toBe("done");
   });
 

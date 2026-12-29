@@ -59,7 +59,7 @@ export function choicesOf(run, task) {
 // The report's first line, "**Status:** ...", without the label.
 const statusOf = (report) => report.match(/\*\*Status:\*\*\s*(.+)/)?.[1]?.trim() ?? "";
 
-const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict" };
+const HISTORY_LABEL = { steer: "Orchestrator", write: "Write", review: "Review", decision: "Decision", fix: "Fix", you: "You", approved: "Approved", tests: "Tests", merged: "Merged", arbiter: "Arbiter", conflict: "Conflict", clean: "Clean-up" };
 
 // The state colors of the design: green approved, amber in work.
 const APPROVED = "#6cc08b";

@@ -9,7 +9,7 @@ Keep command output short, because each later turn reads it again: send long bui
 3. {{fixRule}}
 
 A test that fails on `origin/{{base}}` in the same way is not a failure of this PR. Check it there once, and name it in the summary. Do not fix it here, and let it not fail this step: the drove fixes `{{base}}` in its full test set task.
-4. Remove the logs and the databases of this task from the `{{folder}}` folder. Keep them only when a test still fails. Keep the repo copy and its build folders: the next task of this slot uses them. Also remove the `{{old}}` folder, if this task made one.
+4. Stop the processes that you started for the tests, such as a database server. Do not remove the folder: the drove removes it after its last task.
 5. Write this JSON to `{{file}}`: `{"passed": true | false, "fixed": true | false, "summary": "<one line: what ran, and what failed, what you fixed or which conflicts you resolved>"}`.
 
 Then reply only "Tests done".

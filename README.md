@@ -22,7 +22,7 @@ it, and you step in only for the decisions that need you. Drove is a mod for [He
   without you. When one is a product choice, you decide with one click.
 - **See why.** Each finding reads like a conversation: what the reviewer found, what the author answered, and
   how it ended.
-- **Merge with confidence.** The full tests run and conflicts are solved before each merge. If you prefer to
+- **Merge with confidence.** Choose when to run the full suite and how many PRs can verify at once. If you prefer to
   merge yourself, Drove leaves the pull requests open.
 - **Know where things stand.** One panel shows what is done, what is in progress and what waits for you.
 - **Step in at any time.** Open any agent and watch it work, or pause the drove.
@@ -43,8 +43,14 @@ it, and you step in only for the decisions that need you. Drove is a mod for [He
 3. Disputes and the round limit go to the orchestrator as an arbiter first. Only findings that the
    code cannot settle reach you.
 4. Minor findings (reuse, comment, nit) get one fix with no new round.
-5. Before the merge, the author merges the base into the branch and runs the full test set once.
-   A merge conflict sends the task back to that step.
+5. The author updates the branch and checks the changes before merging. Choose a full run before each
+   merge, every N merges, or **At the end**. The last option runs focused tests during review and one
+   full suite on the merged base. A failure there can require a follow-up PR. From round two, the panel
+   collects open reuse, comment, nit and low-impact complexity findings under **Deferred findings**.
+   Bugs still block. The test concurrency limit covers verification and conflict retries in this mode.
+   Focused tests inside author turns follow worker limits in the prompt.
+   Task times estimate wall time by phase. Writing and fixes include their focused checks. Waiting
+   includes scheduling and decisions. Older tasks may include queue time in the phase that followed.
 6. Approved PRs are squash-merged, and tasks that depend on them start.
 7. After the last merge, one task checks each acceptance criterion of the plan on the base branch. A criterion
    that does not hold goes to you: add a task for the gaps, check again, or accept as is.

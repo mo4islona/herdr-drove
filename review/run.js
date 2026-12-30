@@ -215,11 +215,16 @@ async function deliver(run, task, shellOnly = false) {
 
   // `run.note`: a rule that the person gave the drove after its start, for every agent.
   const note = runById(run.id)?.note;
-  const prompt = note ? `${text}\n\n${note}` : text;
+  const guidance = run.checkEvery === "final" && task.step === "review"
+    ? "For complexity findings also give impact. Use low for optional simplification. Report unmet acceptance criteria, missing required tests and correctness issues as bugs."
+    : "";
+  const prompt = [text, note, guidance].filter(Boolean).join("\n\n");
 
   const turn = shellOnly ? turnOf(terminal) : turnAfterSend(terminal);
   await sendText(terminal, prompt, file);
-  updateTask(run.id, task.n, { outbox: null, wait: { terminal, file, turn, since: Date.now() } });
+  const since = Date.now();
+  updateTask(run.id, task.n, { outbox: null, wait: { terminal, file, turn, since },
+    phases: [...(task.phases ?? []), { step: task.step, at: since }] });
 }
 
 async function newSession(terminal, command) {
@@ -442,6 +447,12 @@ export function coreRule(run, step, slot) {
   // Near the end of a drove fewer tasks run, so a run gets the cores that no other task can use.
   const left = run.tasks.filter((t) => isOpen(t) || t.state === "queued").length;
   const busy = Math.max(1, Math.min(parallel, left));
+  if (run.checkEvery === "final" && before) {
+    return "On a shared Linux test host serialize heavy checks with flock $HOME/.drove-heavy.lock COMMAND. Do not start overlapping suites. Reuse passing CI for this exact revision, list any missing coverage and include the tested commit in the summary.";
+  }
+  if (run.checkEvery === "final" && !before) {
+    return "On the shared test host run one focused command at a time with at most two workers, including child processes. Use CARGO_BUILD_JOBS=2 and RUST_TEST_THREADS=2. For a required heavy benchmark, wait for the shared lock with flock $HOME/.drove-heavy.lock COMMAND. Never launch competing copies.";
+  }
   const share = before ? Math.min(run.verifyLimit ?? parallel, busy) : Math.ceil(busy / 2);
   if (share <= 1 && (before || busy <= 1)) return "";
 
@@ -453,7 +464,14 @@ export function coreRule(run, step, slot) {
 }
 
 // The tests of the write and fix steps. Only a drove that merges has a verify step, which runs the wider set.
-function testRule(run) {
+function testRule(run, fixing = false) {
+  if (run.merge && run.checkEvery === "final") {
+    return [
+      fixing ? "Run only tests affected by this round's edits. Reuse earlier passes for unchanged code." : "Keep the PR to the requested behavior, its tests and required evidence. Avoid unrelated file edits and report regeneration.",
+      "Run the smallest affected tests, required new self-checks, negative controls and targeted build or lint checks. Keep every acceptance criterion. Do not start a full suite or benchmark sweep during development unless the measurement itself is required by this task.",
+      TEST_PLACE, "Report the exact focused checks and pending coverage. The full suite runs once on the final merged revision.",
+    ].join(" ");
+  }
   if (!run.merge) {
     return `Run only the tests that cover your change. ${TEST_PLACE} Do not run the full test set, also when the repo notes ask for it after each change: the drove runs it.`;
   }
@@ -477,7 +495,8 @@ async function startFix(run, task, ids, note = "", who = "The person") {
 
   const dropped = (fresh.decision?.rulings ?? []).filter((r) => r.ruling === "author" && open.includes(r.id));
   const droppedIds = dropped.map((r) => r.id);
-  const optional = open.filter((id) => !droppedIds.includes(id));
+  const deferred = new Set((fresh.deferred ?? []).map((f) => f.id));
+  const optional = open.filter((id) => !droppedIds.includes(id) && !deferred.has(id));
 
   const optionalText = optional.length
     ? `These findings do not block the task: ${optional.join(", ")}. Fix each one when the fix is small. Otherwise reject it with a reason. Answer them in the same JSON.`
@@ -488,8 +507,8 @@ async function startFix(run, task, ids, note = "", who = "The person") {
 
   const text = await template("run-fix", {
     ...prVars(task), n: String(task.n), place: placeRule(slotOf(run, task)), folder: testFolder(run, task), cores: coreRule(run, "fix", slotOf(run, task)), review: fileOf(run, task, `r${task.round}.md`),
-    ids: ids.join(", "), optional: [optionalText, droppedText].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
-    tests: testRule(run),
+    ids: ids.join(", "), optional: [optionalText, droppedText, deferred.size ? `Leave deferred findings for a later PR: ${[...deferred].join(", ")}.` : ""].filter(Boolean).join("\n\n"), note: note ? `${who} decided: ${note}` : "", reply,
+    tests: testRule(run, true),
   });
   updateTask(run.id, task.n, { step: "fix", sent: { ...(fresh.sent ?? {}), [task.round]: [...ids, ...optional, ...droppedIds] } });
   queue(run, task, authorOf(run, task), text, reply);
@@ -514,7 +533,7 @@ const FIX_OWN = "If a test fails because of this PR or the merge, fix the cause 
 // The person chose "Fix the failures": the author also fixes failures that this PR did not cause.
 const fixAllRule = (last) => `The person asks you to fix every failure of the last run and any merge conflict, also when this PR did not cause them. The last run: ${last} Find the cause of each failure first. A timeout under load is not a cause: run that test again alone. Fix each real cause with the smallest change. Commit, push, and run the failed tests again.`;
 
-async function startVerify(run, task) {
+async function startVerify(run, task, focusedOnly = false) {
   updateTask(run.id, task.n, { step: "verify", fixAll: null });
 
   // An old result file from a failed attempt must not count as this one.
@@ -524,6 +543,8 @@ async function startVerify(run, task) {
   // After a merge conflict the tests passed once already: only the merge is new.
   const scope = task.syncs
     ? "The tests of this PR passed before the merge conflict. Run only the tests that cover the files with conflicts, also the tests of code that calls them. Do not run the full test set."
+    : run.checkEvery === "final"
+    ? "Inspect the final diff and current CI. Reuse successful checks on unchanged code. Run only missing affected tests or checks required by the merge, including regressions and negative controls. Report what was reused and what is pending. The full suite runs once after the last merge."
     : run.checkEvery
     ? `Run the tests that cover this PR's change, also the tests of code that the change calls or that calls it, and the build, type check and lint of that code, the way the repo's notes say (\`AGENTS.md\`, \`CLAUDE.local.md\`). The write step ran only the tests near the change. Do not run the full test set or the self-check commands of the whole repo, also when the task or the repo notes ask for them after each change: the drove runs them with the full test set after every ${run.checkEvery} merged tasks.`
     : "Run the full test set the way the repo's notes say (`AGENTS.md`, `CLAUDE.local.md`).";
@@ -533,7 +554,10 @@ async function startVerify(run, task) {
 
   // The write and fix history is large, and a test run does not need it. A fix of the last failures does.
   const reset = task.fixAll ? null : NEW_SESSION[authorKind(run)] ?? null;
-  queue(run, task, authorOf(run, task), text, file, {}, { reset });
+  const limit = focusedOnly
+    ? "\nA previous periodic suite is finishing in the background. Only inspect CI and evidence, and run missing focused checks sequentially with at most two workers. Do not start a heavy run. If a heavy check is necessary, report it as pending with passed=false."
+    : "";
+  queue(run, task, authorOf(run, task), text + limit, file, {}, { reset });
 }
 
 function needYou(run, task, reason, summary, extra = {}) {
@@ -573,27 +597,34 @@ async function decide(run, task) {
 
   const reply = task.round > 1 ? await readJson(fileOf(run, task, `r${task.round - 1}-reply.json`), run.machine) : null;
   const preset = PRESETS[task.effort];
+  const late = run.checkEvery === "final" && task.round >= 2;
+  const deferred = (review.findings ?? []).filter((f) => late && ["new", "kept"].includes(f.status)
+    && (MINOR.includes(f.severity) || (f.severity === "complexity" && f.impact === "low")));
+  const skip = new Set(deferred.map((f) => f.id));
   const out = await orchestrate("run-decide", {
     title: task.title, round: String(task.round), max: String(task.maxRounds),
-    block: preset.block.join(", "), depth: preset.judge,
+    block: preset.block.join(", "),
+    depth: late ? "Defer style, reuse and low-impact complexity. Keep correctness and missing acceptance checks blocking." : preset.judge,
     review: JSON.stringify(review, null, 1), reply: reply ? JSON.stringify(reply, null, 1) : "none",
   }, run.cwd, [], run.orchestrator ?? ORCHESTRATOR);
 
-  const blocking = out.blocking ?? [];
+  const required = late ? (review.findings ?? []).filter((f) =>
+    f.severity === "bug" && ["new", "kept"].includes(f.status)).map((f) => f.id) : [];
+  const blocking = [...new Set([...(out.blocking ?? []), ...required])].filter((id) => !skip.has(id));
   // A rejected finding that does not block needs no ruling: it cannot hold up the task.
   const severity = new Map((review.findings ?? []).map((f) => [f.id, f.severity]));
-  const blocks = (id) => preset.block.includes(severity.get(id));
+  const blocks = (id) => !skip.has(id) && preset.block.includes(severity.get(id));
   const dispute = [...new Set([...(out.disputed ?? []), ...disputed(review, reply)])].filter(blocks);
   const summary = String(out.summary ?? "");
   const streaks = streaksOf(task, review, reply);
-  updateTask(run.id, task.n, { decision: { ...out, blocking, disputed: dispute, round: task.round }, streaks });
+  updateTask(run.id, task.n, { deferred, decision: { ...out, blocking, disputed: dispute, round: task.round }, streaks });
   log(run, task, "decision", summary);
 
   if (dispute.length) {
     await arbitrate(run, task, { review, reply, dispute, blocking, summary });
     return;
   }
-  if (out.verdict === "approve" || blocking.length === 0) {
+  if ((out.verdict === "approve" && !required.length) || blocking.length === 0) {
     await approve(run, task, summary || "No finding blocks the task.");
     return;
   }
@@ -767,13 +798,15 @@ function addCheckpoint(run) {
   const covered = new Set(checkpoints.flatMap((t) => t.covers));
   const uncovered = run.tasks.filter((t) => !t.checkpoint && !t.clean && !t.accept && t.merged && !covered.has(t.n)).map((t) => t.n);
   const othersLeft = run.tasks.some((t) => !t.checkpoint && !t.accept && !["approved", "skipped"].includes(t.state));
-  const due = uncovered.length >= run.checkEvery || (uncovered.length > 0 && !othersLeft);
+  const due = run.checkEvery === "final"
+    ? uncovered.length > 0 && run.tasks.every((t) => isFinished(run, t))
+    : uncovered.length >= run.checkEvery || (uncovered.length > 0 && !othersLeft);
   if (!due) return;
 
   const n = Math.max(...run.tasks.map((t) => t.n)) + 1;
   const task = {
     n, title: `Full test set after ${uncovered.length} merged tasks`, body: "", effort: "quick", after: null,
-    checkpoint: true, covers: uncovered, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
+    checkpoint: true, periodic: run.checkEvery !== "final", covers: uncovered, state: "queued", step: null, round: 0, maxRounds: PRESETS.quick.rounds, history: [],
   };
   updateRun(run.id, (r) => ({ tasks: [...r.tasks, task] }));
 }
@@ -981,10 +1014,14 @@ export async function tickTask(run, n) {
   // `run.verifyLimit`: the repo's limit; a drove from before it has none.
   // startVerify sets the step before its first await, so the next task counts it.
   if (task.step === "verify-wait") {
-    const verifying = run.tasks.filter((t) => t.n !== task.n && t.state === "active" && t.step === "verify").length;
+    const current = runById(run.id) ?? run;
+    const finishing = (t) => current.checkEvery === "final" && t.checkpoint && t.state === "active" && t.step === "write";
+    const focusedOnly = current.tasks.some((t) => finishing(t) && t.periodic);
+    const verifying = current.tasks.filter((t) => t.n !== task.n && t.state === "active" &&
+      (t.step === "verify" || (finishing(t) && !t.periodic))).length;
     // A run after a merge conflict is short, and the base moves on while it waits, so it does not wait in line.
-    const limit = task.syncs ? Infinity : run.verifyLimit ?? Infinity;
-    if (verifying < limit) await startVerify(run, task);
+    const limit = task.syncs && current.checkEvery !== "final" ? Infinity : current.verifyLimit ?? Infinity;
+    if (verifying < limit) await startVerify(current, task, focusedOnly);
     return;
   }
 

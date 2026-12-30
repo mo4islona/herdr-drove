@@ -1,5 +1,5 @@
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
 import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
@@ -19,15 +19,13 @@ const CELL_PX = 6.5;
 const WATCH_MS = 400;
 
 const shownTab = () => spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
-const HISTORY = 4;
-
 const STEP_TEXT = {
-  write: "The author writes the task",
-  review: "The reviewer reviews",
-  decide: "The orchestrator decides",
-  fix: "The author fixes the findings",
-  "verify-wait": "Approved · waits for a test run",
-  verify: "Approved · the author updates the branch and runs the tests",
+  write: "Writing",
+  review: "Reviewing",
+  decide: "Deciding",
+  fix: "Fixing",
+  "verify-wait": "Tests queued",
+  verify: "Verifying",
 };
 
 const NEEDS_ACTIONS = {
@@ -70,6 +68,68 @@ function elapsed(ms) {
   const minutes = Math.floor(ms / 60000);
   if (minutes < 60) return `${minutes} min`;
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export function phaseTimes(task, now = Date.now()) {
+  const end = task.merged || task.finished || (task.state === "skipped" ? task.history?.at(-1)?.at : now);
+  if (!task.started || !end) return null;
+  const times = { write: 0, review: 0, fix: 0, tests: 0, wait: 0 };
+  const labels = { write: task.checkpoint || task.accept ? "tests" : "write", review: "review", fix: "fix", verify: "tests", tests: "tests" };
+  const phases = task.phases ?? [];
+  let cursor = task.started;
+  let active;
+  const events = [...(task.history ?? []), ...phases].sort((a, b) => a.at - b.at);
+  for (const e of events) {
+    if (e.at < cursor || e.at > end) continue;
+    const inferred = !phases.length || e.at < phases[0].at ? labels[e.kind] : null;
+    times[active || inferred || "wait"] += e.at - cursor;
+    cursor = e.at;
+    active = labels[e.step];
+  }
+  times[active || (!phases.length && task.wait && labels[task.step]) || "wait"] += end - cursor;
+  return times;
+}
+
+function duration(ms) {
+  return ms < 60000 ? Math.floor(ms / 1000) + "s" : elapsed(ms);
+}
+
+function timer(task) {
+  const times = phaseTimes(task);
+  if (!times) return div();
+  const labels = { write: "Writing", review: "Review", fix: "Fixes", tests: "Tests", wait: "Waiting" };
+  const total = Object.values(times).reduce((sum, ms) => sum + ms, 0);
+  const breakdown = Object.entries(times).filter(([, ms]) => ms > 0)
+    .map(([name, ms]) => labels[name] + "   " + duration(ms)).join("\n");
+  return h_flex().id(`time-${task.n}`).items_center().gap(4).flex_none()
+    .tooltip(breakdown || "Starting")
+    .child(svg(CLOCK).size(12).text_color(theme().muted))
+    .child(div().text_size(12).text_color(theme().muted).child(duration(total)));
+}
+
+function reviewRounds(history) {
+  const rows = [];
+  for (const event of history) {
+    if (event.kind === "review") {
+      const match = /^Round (\d+): (\d+) open findings$/.exec(event.text);
+      rows.push({ round: match?.[1], count: match?.[2], events: [event] });
+      continue;
+    }
+    const row = rows.at(-1);
+    if (!row || !["decision", "arbiter", "steer", "fix", "you"].includes(event.kind)) continue;
+    row.events.push(event);
+    if (event.kind === "fix") {
+      const match = /^(\d+) fixed, (\d+) rejected$/.exec(event.text);
+      row.fixed = match?.[1];
+      row.rejected = match?.[2];
+    }
+  }
+  return rows.filter((row) => row.round).reverse();
+}
+
+export function deferredReport(run) {
+  return run.tasks.flatMap((task) => (task.deferred ?? []).map((f) =>
+    `PR #${task.pr} · R${task.round} · ${f.id} · ${f.severity} · ${f.where} — ${f.title}`));
 }
 
 function iconButton(id, icon, tip, action) {
@@ -233,7 +293,12 @@ export class RunPanel {
     const authorLive = task.state === "active" || task.state === "needs";
     const slot = slotOf(run, task);
 
-    return h_flex().gap(14).items_center()
+    const status = task.step === "write" && task.checkpoint ? "Full suite"
+      : task.accept ? "Acceptance" : task.clean ? "Cleanup"
+      : task.step === "review" ? `Reviewing · R${task.round}` : STEP_TEXT[task.step] ?? "Starting";
+    return h_flex().gap(10).items_center()
+      .when(task.state === "active", (el) => el.child(div().id(`phase-${task.n}`).text_size(12).text_color(WORKING)
+        .truncate().tooltip(task.step === "verify-wait" ? "Approved · waiting for a test slot" : status).child(status)))
       .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)))
       .when(shown > 0, (el) => el.child(link(`rf-${task.n}`, shown > 1 ? `${shown} reviews` : "Review", openReview)))
       .child(div().flex_1())
@@ -242,28 +307,49 @@ export class RunPanel {
         .when(reviewerLive, (el) => el.child(agentLink(`rv-${task.n}`, (task.reviewerSwap ?? run.reviewer).agent, "Show the reviewer", () => this.showAgent(task.reviewer, run.tab)))));
   }
 
-  history(task, count = HISTORY) {
-    const t = theme();
-
-    return v_flex().gap(3).text_size(12.5)
-      .children((task.history ?? []).slice(-count).map((h, i) => h_flex().id(`h-${task.n}-${i}`).gap(10).min_w(0)
-        .tooltip(h.text)
-        .child(div().w(64).flex_none().text_color(t.dim).child(HISTORY_LABEL[h.kind] ?? h.kind))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(h.text))));
+  disclosure(id, title, content) {
+    const expanded = this.opened.has(id);
+    return v_flex().gap(6).min_w(0)
+      .child(h_flex().id(id).items_center().gap(6).py(3).cursor_pointer()
+        .on_click((_e, cx) => this.toggle(id, cx))
+        .child(div().w(10).text_color(theme().muted).child(expanded ? "▾" : "▸"))
+        .child(title))
+      .when(expanded, (el) => el.child(content()));
   }
 
-  // The task in work: the step, the links and the latest history.
-  activeBody(run, task) {
+  events(entries) {
     const t = theme();
-    const parts = [];
-    if (task.round > 0) parts.push(`Round ${task.round} of ${task.maxRounds}`);
-    parts.push(STEP_TEXT[task.step] ?? "Starting");
-    if (task.started) parts.push(elapsed(Date.now() - task.started));
+    return v_flex().gap(8).pl(16).pb(6).children(entries.filter(h => h.text).map(h =>
+      v_flex().gap(2)
+        .child(div().text_size(11).text_color(t.muted).child(HISTORY_LABEL[h.kind] ?? h.kind))
+        .child(div().text_color(t.foreground).child(h.text))));
+  }
 
-    return v_flex().gap(8)
-      .child(div().text_size(12.5).text_color(WORKING).child(parts.join(" · ")))
-      .child(this.links(run, task))
-      .when(Boolean(task.history?.length), (el) => el.child(this.history(task)));
+  history(task) {
+    const t = theme();
+    const rows = reviewRounds(task.history);
+    if (!rows.length) return this.disclosure(`log-${task.n}`, div().text_color(t.muted).child("Activity"), () => this.events(task.history));
+    const key = i => `round-${task.n}-${rows.length - i}`;
+    const tip = row => [`Round ${row.round}`, row.fixed != null && `${row.fixed} fixed`,
+      Number(row.rejected) > 0 && `${row.rejected} rejected`].filter(Boolean).join(" · ");
+    const selected = rows.findIndex((_, i) => this.opened.has(key(i)));
+    return v_flex().gap(6)
+      .child(h_flex().gap(4).items_center().flex_wrap()
+        .child(div().text_color(t.muted).child("Findings"))
+        .when(rows.length > 5, el => el.child(div().text_color(t.dim).tooltip("See Activity for earlier rounds").child("…")))
+        .children(rows.slice(0, 5).map((row, i) => h_flex().items_center().gap(4)
+          .child(div().id(key(i)).px(3).py(2).rounded(4).cursor_pointer().tooltip(tip(row))
+            .text_color(i === 0 || i === selected ? t.foreground : t.muted)
+            .when(i === selected, el => el.bg(t.selected))
+            .on_click((_e, cx) => {
+              if (selected >= 0 && selected !== i) this.opened.delete(key(selected));
+              this.toggle(key(i), cx);
+            }).child(row.count))
+          .when(i > 0, el => el.child(div().text_color(t.dim).child("→")))).reverse())
+        .child(div().flex_1())
+        .child(link(`log-${task.n}`, "Activity", (_e, cx) => this.toggle(`log-${task.n}`, cx))))
+      .when(selected >= 0, el => el.child(this.events(rows[selected].events)))
+      .when(this.opened.has(`log-${task.n}`), el => el.child(this.events(task.history)));
   }
 
   needsBody(run, task) {
@@ -287,11 +373,10 @@ export class RunPanel {
       .child(this.links(run, task));
   }
 
-  // A click on a row shows these: the settings, the task text and, for a finished task, its links and full history.
   details(run, task) {
     const t = theme();
     const open = task.state === "active" || task.state === "needs";
-    const rounds = task.state === "approved" ? `${task.round} of ${task.maxRounds} rounds` : `up to ${task.maxRounds} rounds`;
+    const rounds = task.round ? `Round ${task.round} of ${task.maxRounds}` : `up to ${task.maxRounds} rounds`;
     const facts = [`${PRESETS[task.effort].label} review`, rounds];
     const waits = this.waits(run, task);
     if (waits) facts.push(`waits for ${waits}`);
@@ -299,16 +384,21 @@ export class RunPanel {
     else if (task.after) facts.push(`builds on task ${task.after}`);
     if (task.base) facts.push(`from ${task.base}`);
 
-    return v_flex().gap(8).text_size(12.5)
+    const brief = () => v_flex().gap(6)
       .child(div().text_color(t.muted).child(facts.join(" · ")))
-      .when(Boolean(task.body), (el) => el.child(div().text_color(t.foreground).child(task.body)))
-      .when(!open && Boolean(task.pr), (el) => el.child(this.links(run, task)))
-      .when(!open && Boolean(task.history?.length), (el) => el.child(this.history(task, Infinity)));
+      .when(Boolean(task.body), el => el.child(div().min_w(0).text_color(t.foreground)
+        .child(TextView.markdown(`task-body-${run.id}-${task.n}`, task.body).raw_html(false).selectable(true).scrollable(false))));
+    return v_flex().gap(6).text_size(12.5)
+      .when(!open && Boolean(task.pr), el => el.child(this.links(run, task)))
+      .when(Boolean(task.history?.length), el => el.child(this.history(task)))
+      .child(task.history?.length
+        ? this.disclosure(`brief-${task.n}`, div().text_color(t.muted).child("Task details"), brief)
+        : brief());
   }
 
-  toggle(task, cx) {
-    if (this.opened.has(task.n)) this.opened.delete(task.n);
-    else this.opened.add(task.n);
+  toggle(key, cx) {
+    if (this.opened.has(key)) this.opened.delete(key);
+    else this.opened.add(key);
     cx.notify();
   }
 
@@ -316,10 +406,12 @@ export class RunPanel {
   trailing(run, task) {
     const t = theme();
 
+    if (task.state === "active" || task.state === "needs") return timer(task);
     if (task.state === "approved") {
       // A merged PR needs no word; the details show its rounds.
       const merge = !run.merge || task.merged ? "" : task.mergeLeft ? "open" : "merging";
       return h_flex().gap(10).items_center().flex_none()
+        .when(Boolean(task.started), (el) => el.child(timer(task)))
         .when(Boolean(merge), (el) => el.child(div().text_size(12).text_color(t.dim).child(merge)))
         .when(Boolean(task.pr), (el) => el.child(this.prLink(run, task)));
     }
@@ -340,15 +432,15 @@ export class RunPanel {
       .child(h_flex().h(20).flex_none().items_center().child(this.icon(run, task)))
       .child(v_flex().flex_1().min_w(0).gap(8)
         .child(h_flex().id(`th-${task.n}`).gap(10).items_center().min_w(0).cursor_pointer()
-          .on_click((_e, cx) => this.toggle(task, cx))
+          .on_click((_e, cx) => this.toggle(task.n, cx))
           .child(div().flex_1().min_w(0).text_size(13.5).line_height("20px").text_color(titleColor)
             .when(!shown, (el) => el.truncate().tooltip(task.title))
             .when(open || shown, (el) => el.font_medium())
             .child(`${task.n}. ${task.title}`))
           .child(this.trailing(run, task)))
-        .when(shown, (el) => el.child(this.details(run, task)))
-        .when(task.state === "active", (el) => el.child(this.activeBody(run, task)))
-        .when(task.state === "needs", (el) => el.child(this.needsBody(run, task))));
+        .when(task.state === "active", (el) => el.child(this.links(run, task)))
+        .when(task.state === "needs", (el) => el.child(this.needsBody(run, task)))
+        .when(shown, (el) => el.child(this.details(run, task))));
   }
 
   onScreen() {
@@ -470,6 +562,7 @@ export class RunPanel {
       return v_flex().size_full().p(16).bg(t.surface).text_color(t.muted).text_size(13).child("This drove is gone.");
     }
 
+    const report = deferredReport(run);
     const measure = (size, cx) => {
       this.width = size.width;
       this.syncSplits(run, cx);
@@ -481,6 +574,12 @@ export class RunPanel {
       .on_size_change(measure)
       .child(this.header(run))
       .child(v_flex().id("run-tasks").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
+        .when(run.checkEvery === "final", (el) => el.child(div().p(10).text_size(12).text_color(t.muted)
+          .child(`Authors ${run.parallel} · Verification ${run.verifyLimit} · Full suite at the end`)))
+        .when(report.length > 0, (el) => el.child(v_flex().p(10).gap(6)
+          .child(div().id("deferred").cursor_pointer().text_size(13).child(`Deferred findings (${report.length}) ${this.showReport ? "−" : "+"}`)
+            .on_click((_e, cx) => { this.showReport = !this.showReport; cx.notify(); }))
+          .when(Boolean(this.showReport), (box) => box.children(report.map((line) => div().text_size(12).child(line))))))
         .children(run.tasks.map((task) => this.row(run, task))));
   }
 }

@@ -3,6 +3,7 @@ You are the orchestrator of a review run. Split the plan below into tasks for co
 Rules:
 
 - One task is one reviewable change: one concern, small enough for one PR.
+- Split independently testable behaviors into separate PRs. Name the expected files or modules in each task when known. Sequence edits to the same functions, generated reports or registries with waitsFor. Keep independent work parallel. Keep a rule, its regression tests and required evidence together.
 - Keep the order of the plan. A task can depend only on earlier tasks.
 - `after`: the number of the one earlier task whose code this task builds on. Its branch becomes the base of this task. Use `null` when the task can start from the base branch. Use `null` whenever you can, because each `null` lets a task run in parallel. When a task needs the code of two earlier tasks, give the later one here, and the others in `waitsFor`.
 - `waitsFor`: the other earlier tasks whose code this task also needs, when `after` alone does not bring it in. The task starts only after they merge too. Use `[]` when `after` is enough.

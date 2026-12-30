@@ -476,7 +476,7 @@ export class NewRun {
     const run = makeRun({
       source: { ...src, terminal, tab }, author: terminal, authorArgv: argv, authorAgent, reviewer, orchestrator,
       title: planTitle(this.draft().planBody, this.draft().planName),
-      plan: this.draft().plan, goal: this.draft().goal, acceptance: this.draft().acceptance ?? [], tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.fullTests() === "every" ? this.checkEvery() : null, merge: this.merge(),
+      plan: this.draft().plan, goal: this.draft().goal, acceptance: this.draft().acceptance ?? [], tasks: this.tasks, base, parallel: this.parallel(), verifyLimit: this.testRuns(), checkEvery: this.fullTests() === "every" ? this.checkEvery() : this.fullTests() === "final" ? "final" : null, merge: this.merge(),
     });
     await exec("mkdir", ["-p", run.dir], { on: src.machine });
     addRun(run);
@@ -518,7 +518,7 @@ export class NewRun {
   fullTestsControl() {
     const t = theme();
     const mode = this.fullTests();
-    const modes = [["merge", "Before each merge"], ["every", "Every N merged tasks"]];
+    const modes = [["merge", "Before each merge"], ["every", "Every N merges"], ["final", "At the end"]];
 
     return v_flex().gap(8)
       .child(h_flex().child(segmented("nr-full-tests", modes, mode, (m, cx) => this.setFullTests(m, cx))))

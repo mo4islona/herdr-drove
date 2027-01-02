@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { execsOf, host, resetHost } from "herdr";
-import { closeSlots } from "../review/run.js";
+import { closeSlots, runById, updateRun } from "../review/run.js";
 import { drove } from "./fake/drove.js";
 
 let folder;
@@ -71,4 +71,45 @@ it("gives a slot the author command line of the drove when the run tab has no ag
     .toEqual(["env", `CARGO_TARGET_DIR=${worktree}/target`, "claude", "--model", "opus"]);
 
   await closeSlots(d.now());
+});
+
+it("puts the slots beside the main checkout when the drove starts in a worktree", async () => {
+  const inWorktree = join(folder, ".herdr-worktrees/aurora-s1");
+  execFileSync("git", ["worktree", "add", "-q", "--detach", inWorktree], { cwd: root });
+  const source = { cwd: inWorktree, space: "s1", tab: "tab1", tabName: "aurora" };
+  const d = drove([{}, {}], { source, parallel: 2 });
+
+  await d.schedule();
+  expect(d.now().slots[1]).toMatchObject({ root, worktree: join(folder, ".herdr-worktrees/aurora-s2") });
+  await closeSlots(d.now());
+});
+
+it("closes every slot tab before it removes the worktrees, in one shell", async () => {
+  const source = { cwd: root, space: "s1", tab: "tab1", tabName: "aurora" };
+  const d = drove([{}, {}, {}], { source, parallel: 3 });
+  await d.schedule();
+  const tabs = d.now().slots.filter((s) => s.worktree).map((s) => s.tab);
+  host.commands.length = 0;
+  host.execs.length = 0;
+
+  await closeSlots(d.now());
+  expect(host.commands.filter((c) => c.name === "tab.close").map((c) => c.args.id)).toEqual(tabs);
+  expect(execsOf("sh").filter((e) => e.args[1].includes("worktree remove"))).toHaveLength(1);
+});
+
+it("keeps a slot folder that another open drove started in", async () => {
+  const source = { cwd: root, space: "s1", tab: "tab1", tabName: "aurora" };
+  const first = drove([{}, {}], { source, parallel: 2 });
+  await first.schedule();
+  const slot = first.now().slots[1];
+
+  const second = drove([{}], { source: { ...source, cwd: slot.worktree, tab: "tab2" } });
+  expect(runById(second.now().id).cwd).toBe(slot.worktree);
+
+  await closeSlots(first.now());
+  expect(existsSync(slot.worktree)).toBe(true);
+
+  updateRun(second.now().id, { status: "done" });
+  await closeSlots(first.now());
+  expect(existsSync(slot.worktree)).toBe(false);
 });

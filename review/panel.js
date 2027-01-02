@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, run as herdrRun, exec, notify, openOverlay, spaces, panes, terminalRows } from "herdr";
-import { runById, updateRun, dropRun, resolve, fileOf, closeSlots, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
+import { runById, updateRun, dropRun, resolve, fileOf, closeSlotTabs, removeSlotWorktrees, slotOf, depsOf, PRESETS, ORCHESTRATOR } from "./run.js";
 import { tabOf, isLive } from "./state.js";
 import { logo } from "./picker.js";
 import { button } from "./ui.js";
@@ -214,10 +214,12 @@ export class RunPanel {
     const done = run.tasks.filter((x) => x.state === "approved" || x.state === "skipped").length;
     const togglePause = () => updateRun(run.id, { status: run.status === "paused" ? "running" : "paused" });
     const canPause = run.status === "running" || run.status === "paused";
+    // The tabs and the drove go first: the worktrees can take minutes to remove.
     const close = async () => {
-      await closeSlots(run);
+      closeSlotTabs(run);
       dropRun(run.id);
       if (run.panel) herdrRun("pane.close", { pane: run.panel });
+      await removeSlotWorktrees(run);
     };
 
     const agent = (role, icon, name) => h_flex().gap(6).items_center().min_w(0)

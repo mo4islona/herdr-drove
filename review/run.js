@@ -1410,8 +1410,8 @@ find . -maxdepth 4 -type d -name node_modules -prune -not -path "./.git/*" | whi
   [ -e "$wt/$d" ] || { mkdir -p "$wt/$(dirname "$d")"; ln -s "$root/$d" "$wt/$d"; }
 done`;
 
-async function sh(run, script, args) {
-  const res = await exec("sh", ["-c", script, "sh", ...args], { cwd: run.cwd, on: run.machine, timeout: 120000 });
+async function sh(run, script, args, timeout = 120000) {
+  const res = await exec("sh", ["-c", script, "sh", ...args], { cwd: run.cwd, on: run.machine, timeout });
   if (res.code !== 0) throw new Error(res.stderr.trim() || "A shell step failed");
   return res.stdout.trim();
 }
@@ -1439,15 +1439,20 @@ async function freeSlot(run) {
   return openSlot(run, slotsOf(run).length + 1);
 }
 
+// The top of the checkout of the cwd, then the main checkout: the first entry of the worktree list.
+const MAIN_CHECKOUT = 'top=$(git -C "$1" rev-parse --show-toplevel) && printf "%s\\n%s" "$top" "$(git -C "$1" worktree list --porcelain | sed -n "1s/^worktree //p")"';
+
 // A slot keeps one path for each repo, so a trust prompt comes once per slot, not once per run.
 async function openSlot(run, k) {
-  const root = await sh(run, 'git -C "$1" rev-parse --show-toplevel', [run.cwd]);
+  // A drove that starts in a worktree gets its slots beside the main checkout, not in a folder of its own.
+  const [top, main] = (await sh(run, MAIN_CHECKOUT, [run.cwd])).split("\n");
+  const root = main || top;
   const name = root.slice(root.lastIndexOf("/") + 1);
   const folder = `${root.slice(0, root.lastIndexOf("/"))}/.herdr-worktrees`;
   const stable = `${folder}/${name}-s${k}`;
   const taken = runs().some((r) => r.id !== run.id && r.status !== "done" && slotsOf(r).some((s) => s.worktree === stable));
   const worktree = taken ? `${folder}/${name}-${run.id}-s${k}` : stable;
-  const cwd = worktree + run.cwd.slice(root.length);
+  const cwd = worktree + run.cwd.slice(top.length);
 
   await sh(run, ADD_WORKTREE, [root, worktree, run.base]);
   const slot = { k, root, worktree, cwd, author: null, tab: null };
@@ -1552,10 +1557,35 @@ async function waitReady(run, slot) {
 
 /** Closes the slot tabs and removes their worktrees. The PRs keep the work. */
 export async function closeSlots(run) {
-  for (const slot of slotsOf(run).filter((s) => s.worktree)) {
-    if (slot.tab) herdrRun("tab.close", { id: slot.tab });
-    await sh(run, 'git -C "$1" worktree remove --force "$2" || true; rmdir "$(dirname "$2")" 2>/dev/null || true', [slot.root, slot.worktree])
-      .catch((e) => notify({ title: "Drove: a worktree stays", body: String(e?.message ?? e), level: "warning" }));
+  closeSlotTabs(run);
+  await removeSlotWorktrees(run);
+}
+
+/** Closes the tab of each slot in a worktree. A tab that the person closed already is no error. */
+export function closeSlotTabs(run) {
+  for (const slot of slotsOf(run).filter((s) => s.worktree && s.tab)) {
+    try {
+      Promise.resolve(herdrRun("tab.close", { id: slot.tab })).catch(() => {});
+    } catch {
+      // The tab is closed already.
+    }
   }
+}
+
+// One shell removes all worktrees: a worktree with a large build folder takes minutes to remove,
+// and a slow one must not keep the others.
+const REMOVE_WORKTREES = 'while [ $# -gt 1 ]; do git -C "$1" worktree remove --force "$2" || true; rmdir "$(dirname "$2")" 2>/dev/null || true; shift 2; done';
+
+export async function removeSlotWorktrees(run) {
+  // A drove can start in a slot folder of another drove: that folder stays while the other drove is open.
+  const others = runs().filter((r) => r.id !== run.id && r.status !== "done");
+  const used = others.flatMap((r) => [r.cwd, ...slotsOf(r).flatMap((s) => [s.root, s.cwd])]).filter(Boolean);
+  const inUse = (worktree) => used.some((path) => path === worktree || path.startsWith(`${worktree}/`));
+
+  const pairs = slotsOf(run).filter((s) => s.worktree && !inUse(s.worktree)).flatMap((s) => [s.root, s.worktree]);
+  if (pairs.length === 0) return;
+
+  await sh(run, REMOVE_WORKTREES, pairs, 15 * 60000)
+    .catch((e) => notify({ title: "Drove: a worktree stays", body: String(e?.message ?? e), level: "warning" }));
 }
 

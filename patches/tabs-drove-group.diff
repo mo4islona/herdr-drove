@@ -51,7 +51,7 @@
      this.pressed = null;
      this.scroll = ScrollHandle.new();
      try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
-@@ -87,8 +120,117 @@
+@@ -87,8 +120,119 @@
      localStorage.setItem("panels", JSON.stringify(this.panels));
    }
  
@@ -98,7 +98,9 @@
 +        .map((s) => ({ tab: s.tab, task: taskOf(g.run, s) }))
 +        .filter((x) => x.task && members.some((m) => m.id === x.tab))
 +        .sort((a, b) => a.task.n - b.task.n)[0];
-+      run("tab.select", { id: seen?.id ?? busy?.tab ?? g.run.tab });
++      // The person can close the main tab, so it is the choice only while it is open.
++      const main = members.find((m) => m.id === g.run.tab);
++      run("tab.select", { id: seen?.id ?? busy?.tab ?? main?.id ?? members[0].id });
 +    };
 +
 +    // The list opens under the tab, at its left edge. The tab's bounds come from the pointer moves over it.
@@ -169,7 +171,7 @@
      const space = spaces().find(p => p.active);
      const shown = space?.tabs ?? [];
      const active = shown.findIndex(tab => tab.active);
-@@ -96,7 +238,7 @@
+@@ -96,7 +240,7 @@
      if (selected !== this.selected || active !== this.selectedIndex) {
        this.selected = selected;
        this.selectedIndex = active;
@@ -178,7 +180,7 @@
      }
      const stop = (_e, cx) => cx.stop_propagation();
      const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-@@ -107,7 +249,7 @@
+@@ -107,7 +251,7 @@
        const name = label(c, lead);
        return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
          // A rename or status dot on this or an earlier tab can push the active one out.
@@ -187,7 +189,7 @@
          .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
          .hover(s => s.bg(t.hover))
          .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-@@ -145,8 +287,8 @@
+@@ -145,8 +289,8 @@
        .on_mouse_up("left", () => { this.pressed = null; })
        .on_scroll_wheel(e => this.wheel(e))
        .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
